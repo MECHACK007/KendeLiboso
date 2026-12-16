@@ -9,3 +9,6 @@ ui-debug.log
 database-debug.log
 pubsub-debug.log
 .emulator-data/
+# Rapports de plantage Java (émulateur Firestore à court de mémoire)
+hs_err_pid*.log
+replay_pid*.log

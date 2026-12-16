@@ -22,7 +22,12 @@ export interface UserProfile {
   githubId?: string;
   githubUsername?: string;
   githubAvatarUrl?: string;
+  githubLinkedAt?: Timestamp;
   cameraPrefs?: { reduceMotion: boolean; defaultMode: CameraMode };
+  /** Saisi à l'onboarding (écran 1). */
+  teamName?: string;
+  /** Posé à la fin de l'onboarding, même sans projet créé. */
+  onboardedAt?: Timestamp;
 }
 
 // users/{uid}/badges/{id}
@@ -50,6 +55,8 @@ export interface Project {
   ascensionTheme: AscensionTheme;
   ceremonyCompleted?: boolean;
   timelapseUrl?: string | null;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
   githubRepo?: {
     owner: string;
     name: string;

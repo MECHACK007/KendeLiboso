@@ -9,7 +9,7 @@ const { db, FieldValue } = require('../admin');
 exports.onUserCreate = functions.auth.user().onCreate(async (user) => {
   const provider = user.providerData[0]?.providerId || 'password';
 
-  await db.collection('users').doc(user.uid).set({
+  const defaults = {
     uid: user.uid,
     email: user.email || null,
     displayName: user.displayName || (user.email ? user.email.split('@')[0] : 'Utilisateur'),
@@ -24,7 +24,19 @@ exports.onUserCreate = functions.auth.user().onCreate(async (user) => {
     },
     createdAt: FieldValue.serverTimestamp(),
     lastActiveAt: FieldValue.serverTimestamp(),
-  }, { merge: true });
+  };
+
+  // Le client a pu écrire avant nous (ex : nom choisi à l'inscription) :
+  // on ne complète que les champs absents, sans écraser ce qui existe.
+  const ref = db.collection('users').doc(user.uid);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists ? snap.data() : {};
+    const missing = Object.fromEntries(
+      Object.entries(defaults).filter(([key]) => existing[key] === undefined),
+    );
+    tx.set(ref, missing, { merge: true });
+  });
 });
 
 exports.onUserDelete = functions.auth.user().onDelete(async (user) => {

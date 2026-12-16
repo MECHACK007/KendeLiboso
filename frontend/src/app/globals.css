@@ -1,14 +1,15 @@
 @import "tailwindcss";
 
-/* Palette KendeLiboso (CDCF v2.0 + email d'invitation du backend) */
+/* Palette KendeLiboso — échantillonnée sur le logo officiel
+   (public/brand/kendeliboso-logo.png) : fond #131b1e, dégradé cyan → émeraude. */
 :root {
-  --background: #0a1628;
-  --foreground: #f1f5f9;
-  --surface: #0f1f38;
-  --border: #1e3352;
-  --muted: #94a3b8;
-  --cyan: #06b6d4;
-  --emerald: #10b981;
+  --background: #131b1e;
+  --foreground: #eef6f6;
+  --surface: #1a2528;
+  --border: #283a3e;
+  --muted: #8fa3a6;
+  --cyan: #1ae4e4;
+  --emerald: #38ea9c;
 }
 
 @theme inline {
@@ -27,4 +28,40 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+}
+
+/* ── Vignettes de montagne (MountainArt) ── */
+.kdl-twinkle { animation: kdl-twinkle 3s ease-in-out infinite; }
+.kdl-pulse,
+.kdl-ember,
+.kdl-flame { transform-box: fill-box; transform-origin: center; }
+.kdl-pulse { animation: kdl-pulse 2.2s ease-in-out infinite; }
+.kdl-ember { animation: kdl-ember 1.8s ease-out infinite; }
+.kdl-flame { transform-origin: top; animation: kdl-flame 0.18s ease-in-out infinite alternate; }
+
+@keyframes kdl-twinkle { 50% { opacity: 0.1; } }
+@keyframes kdl-pulse { 50% { transform: scale(1.6); opacity: 0.12; } }
+@keyframes kdl-ember {
+  from { transform: translateY(0); opacity: 1; }
+  to { transform: translateY(-12px); opacity: 0; }
+}
+@keyframes kdl-flame { to { transform: scaleY(1.5); } }
+
+/* Entrée des cartes, en cascade */
+.kdl-rise { animation: kdl-rise 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@keyframes kdl-rise {
+  from { opacity: 0; transform: translateY(14px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kdl-twinkle, .kdl-pulse, .kdl-ember, .kdl-flame, .kdl-rise { animation: none; }
+}
+
+/* Panneaux « verre dépoli » posés sur la scène 3D */
+.hud {
+  border-radius: 1rem;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  background: rgb(6 12 14 / 0.5);
+  backdrop-filter: blur(14px) saturate(1.2);
+  box-shadow: 0 10px 40px rgb(0 0 0 / 0.35);
 }

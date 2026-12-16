@@ -8,11 +8,16 @@ import {
   GithubAuthProvider,
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
+  getAdditionalUserInfo,
+  linkWithPopup,
+  type UserCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut as fbSignOut,
+  updateProfile,
 } from "firebase/auth";
-import { auth } from "@/lib/firebase";
+import { doc, setDoc } from "firebase/firestore";
+import { auth, db } from "@/lib/firebase";
 import { linkGithubAccount } from "./functions";
 
 const githubProvider = new GithubAuthProvider();
@@ -20,24 +25,42 @@ githubProvider.addScope("repo");
 githubProvider.addScope("read:user");
 githubProvider.addScope("user:email");
 
-export async function signInWithGithub() {
-  const result = await signInWithPopup(auth, githubProvider);
+/**
+ * Transmet le token GitHub à linkGithubAccount (chiffrement KMS côté serveur).
+ * Renvoie false si l'enregistrement a échoué : la connexion reste valide
+ * (toujours le cas en local, pas de KMS dans les émulateurs) et la liaison
+ * pourra être refaite depuis les Paramètres.
+ */
+async function storeGithubToken(result: UserCredential): Promise<boolean> {
   const credential = GithubAuthProvider.credentialFromResult(result);
-  const user = result.user;
-  const githubInfo = user.providerData.find((p) => p.providerId === "github.com");
-
-  if (credential?.accessToken && githubInfo) {
-    // `screenName` n'est pas exposé dans les types publics du SDK
-    const screenName = (user as unknown as { reloadUserInfo?: { screenName?: string } })
-      .reloadUserInfo?.screenName;
+  const githubInfo = result.user.providerData.find((p) => p.providerId === "github.com");
+  if (!credential?.accessToken || !githubInfo) return false;
+  try {
     await linkGithubAccount({
       githubAccessToken: credential.accessToken,
-      githubUsername: screenName ?? githubInfo.displayName ?? "",
+      // username = login GitHub (ex : "mb007"), fourni par l'OAuth GitHub
+      githubUsername: getAdditionalUserInfo(result)?.username ?? githubInfo.displayName ?? "",
       githubId: githubInfo.uid,
-      githubAvatarUrl: githubInfo.photoURL ?? user.photoURL ?? "",
+      githubAvatarUrl: githubInfo.photoURL ?? result.user.photoURL ?? "",
     });
+    return true;
+  } catch (err) {
+    console.warn("Liaison du compte GitHub impossible :", err);
+    return false;
   }
-  return user;
+}
+
+export async function signInWithGithub() {
+  const result = await signInWithPopup(auth, githubProvider);
+  await storeGithubToken(result);
+  return result.user;
+}
+
+/** Utilisateur déjà connecté (email/Google) : ajoute GitHub à son compte. */
+export async function linkGithubToCurrentUser(): Promise<{ tokenStored: boolean }> {
+  if (!auth.currentUser) throw new Error("Aucun utilisateur connecté");
+  const result = await linkWithPopup(auth.currentUser, githubProvider);
+  return { tokenStored: await storeGithubToken(result) };
 }
 
 export function signInWithGoogle() {
@@ -48,8 +71,23 @@ export function signInWithEmail(email: string, password: string) {
   return signInWithEmailAndPassword(auth, email, password);
 }
 
-export function signUpWithEmail(email: string, password: string) {
-  return createUserWithEmailAndPassword(auth, email, password);
+/**
+ * Inscription email : crée le compte puis enregistre le nom choisi.
+ * Le trigger onUserCreate (qui crée users/{uid}) ne connaît pas encore ce
+ * nom au moment où il s'exécute : on l'écrit aussi dans le profil Firestore,
+ * et le trigger ne remplace pas un champ déjà présent.
+ */
+export async function signUpWithEmail(displayName: string, email: string, password: string) {
+  const { user } = await createUserWithEmailAndPassword(auth, email, password);
+  try {
+    await updateProfile(user, { displayName });
+    await setDoc(doc(db, "users", user.uid), { displayName }, { merge: true });
+  } catch (err) {
+    // Le compte existe : on ne bloque pas l'inscription pour le nom,
+    // modifiable plus tard depuis le Profil.
+    console.warn("Enregistrement du nom impossible :", err);
+  }
+  return user;
 }
 
 export const signOut = () => fbSignOut(auth);

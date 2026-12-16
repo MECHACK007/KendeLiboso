@@ -1,14 +1,9 @@
 import type { Metadata } from "next";
-import { PagePlaceholder } from "@/components/PagePlaceholder";
+import { MyMountains } from "@/components/projects/MyMountains";
 
 export const metadata: Metadata = { title: "Mes montagnes" };
 
+/** Accueil connecté : la liste des projets de l'utilisateur. */
 export default function Page() {
-  return (
-    <PagePlaceholder
-      title={"Mes montagnes"}
-      cdcf={"Accueil connecté"}
-      todo={["Liste des projets (users/{uid}.projectIds) avec progression","Bouton « Nouvelle montagne » → /projects/new","Séparer projets actifs et archivés"]}
-    />
-  );
+  return <MyMountains />;
 }

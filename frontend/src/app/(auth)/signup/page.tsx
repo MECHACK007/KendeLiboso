@@ -1,14 +1,17 @@
 import type { Metadata } from "next";
-import { PagePlaceholder } from "@/components/PagePlaceholder";
+import { Suspense } from "react";
+import { SignupForm } from "@/components/auth/SignupForm";
 
 export const metadata: Metadata = { title: "Créer un compte" };
 
-export default function Page() {
+// Phase A — Étape 2 : inscription Email/Password, Google ou GitHub (CDCF §1).
+export default function SignupPage() {
   return (
-    <PagePlaceholder
-      title={"Créer un compte"}
-      cdcf={"Phase A — Étape 2"}
-      todo={["Inscription email / mot de passe (signUpWithEmail)","Raccourcis Google / GitHub","Le trigger onUserCreate crée le profil users/{uid}"]}
-    />
+    <section className="flex flex-1 items-center justify-center px-6 py-12">
+      {/* SignupForm lit ?redirect= (useSearchParams) : rendu côté client uniquement */}
+      <Suspense fallback={<p className="text-sm text-muted">Chargement…</p>}>
+        <SignupForm />
+      </Suspense>
+    </section>
   );
 }

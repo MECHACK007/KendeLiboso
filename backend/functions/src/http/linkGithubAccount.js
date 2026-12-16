@@ -10,10 +10,19 @@
  * côté client au-delà de cet appel).
  */
 const functions = require('firebase-functions');
-const { KeyManagementServiceClient } = require('@google-cloud/kms');
 const { db, FieldValue } = require('../admin');
 
-const kmsClient = new KeyManagementServiceClient();
+// Client KMS créé à la première utilisation : charger @google-cloud/kms prend
+// plusieurs secondes et ralentirait le démarrage de TOUTES les fonctions
+// (l'émulateur abandonne au-delà de 10 s).
+let kmsClient;
+function getKmsClient() {
+  if (!kmsClient) {
+    const { KeyManagementServiceClient } = require('@google-cloud/kms');
+    kmsClient = new KeyManagementServiceClient();
+  }
+  return kmsClient;
+}
 
 // Configuré une seule fois au déploiement (voir README section KMS)
 const KMS_KEY_NAME = functions.config().kms?.key_name;
@@ -67,7 +76,7 @@ async function encryptToken(plaintext) {
   if (!KMS_KEY_NAME) {
     throw new Error('KMS_KEY_NAME non configuré — voir README section sécurité');
   }
-  const [result] = await kmsClient.encrypt({
+  const [result] = await getKmsClient().encrypt({
     name: KMS_KEY_NAME,
     plaintext: Buffer.from(plaintext).toString('base64'),
   });
@@ -79,7 +88,7 @@ async function encryptToken(plaintext) {
  * (ex: pour appeler l'API GitHub en arrière-plan, jamais exposé au client).
  */
 async function decryptToken(ciphertextBase64) {
-  const [result] = await kmsClient.decrypt({
+  const [result] = await getKmsClient().decrypt({
     name: KMS_KEY_NAME,
     ciphertext: Buffer.from(ciphertextBase64, 'base64'),
   });

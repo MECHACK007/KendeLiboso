@@ -33,14 +33,42 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/projects/$(projectId)).data;
     }
 
+    // Champs du profil users/{uid} modifiables par l'utilisateur lui-même
+    function editableProfileFields() {
+      return ['displayName', 'photoURL', 'notifPrefs', 'cameraPrefs', 'teamName', 'onboardedAt'];
+    }
+
+    function validDisplayName(name) {
+      return name is string && name.size() >= 1 && name.size() <= 60;
+    }
+
+    // teamName : texte court ; onboardedAt : date posée par le client
+    function validProfileExtras(data) {
+      return (!('teamName' in data) || (data.teamName is string && data.teamName.size() <= 60)) &&
+        (!('onboardedAt' in data) || data.onboardedAt is timestamp);
+    }
+
     // ───────────────────────────────────────────────
     // COLLECTION : users
     // ───────────────────────────────────────────────
     match /users/{userId} {
       // Tout utilisateur connecté peut voir les profils publics (avatars, noms)
       allow read: if isSignedIn();
-      // Un utilisateur ne peut écrire QUE son propre profil
-      allow write: if isSignedIn() && request.auth.uid == userId;
+      // Un utilisateur n'écrit QUE son propre profil, et seulement les champs
+      // « personnels ». role, projectIds, github*, email, createdAt… sont
+      // gérés par les Cloud Functions : sinon on pourrait s'attribuer un rôle
+      // ou s'ajouter des projets.
+      allow create: if isSignedIn() && request.auth.uid == userId &&
+        request.resource.data.keys().hasOnly(editableProfileFields()) &&
+        (!('displayName' in request.resource.data) || validDisplayName(request.resource.data.displayName)) &&
+        validProfileExtras(request.resource.data);
+      allow update: if isSignedIn() && request.auth.uid == userId &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(editableProfileFields()) &&
+        // le nom n'est vérifié que s'il change (un nom Google long reste modifiable)
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['displayName']) ||
+          validDisplayName(request.resource.data.displayName)) &&
+        validProfileExtras(request.resource.data);
+      allow delete: if false;
 
       // Badges : lecture publique, écriture UNIQUEMENT via Cloud Functions
       // (Admin SDK contourne les règles, donc aucune règle "allow write" ici

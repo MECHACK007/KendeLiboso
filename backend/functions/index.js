@@ -8,6 +8,7 @@ const functions = require('firebase-functions');
 // ── Triggers Firestore (réagissent aux écritures) ──
 const { onTaskWrite } = require('./src/triggers/tasks');
 const { onUserCreate, onUserDelete } = require('./src/triggers/auth');
+const { onProjectCreate, onProjectDelete } = require('./src/triggers/projects');
 
 // ── Fonctions HTTP / Callable ──
 const { app: githubWebhookApp } = require('./src/http/githubWebhook');
@@ -20,6 +21,8 @@ const { createGithubWebhook } = require('./src/http/createGithubWebhook');
 exports.onTaskWrite = onTaskWrite;
 exports.onUserCreate = onUserCreate;
 exports.onUserDelete = onUserDelete;
+exports.onProjectCreate = onProjectCreate;
+exports.onProjectDelete = onProjectDelete;
 
 // HTTP endpoint public (vérifié par signature HMAC, voir githubWebhook.js)
 exports.githubWebhook = functions

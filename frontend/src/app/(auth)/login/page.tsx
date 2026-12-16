@@ -1,15 +1,17 @@
 import type { Metadata } from "next";
-import { PagePlaceholder } from "@/components/PagePlaceholder";
+import { Suspense } from "react";
+import { LoginForm } from "@/components/auth/LoginForm";
 
 export const metadata: Metadata = { title: "Connexion" };
 
-export default function Page() {
+// Phase A — Étape 2 : Email/Password, Google ou GitHub (CDCF §1).
+export default function LoginPage() {
   return (
-    <PagePlaceholder
-      title={"Connexion"}
-      subtitle={"Email/Password, Google ou GitHub."}
-      cdcf={"Phase A — Étape 2 · CDCF §1"}
-      todo={["Formulaire email / mot de passe (services/auth.signInWithEmail)","Bouton Google (signInWithGoogle)","Bouton GitHub — popup OAuth + liaison du token via linkGithubAccount","Redirection : première connexion → /onboarding, sinon → /projects","Conserver ?redirect= pour revenir sur une invitation"]}
-    />
+    <section className="flex flex-1 items-center justify-center px-6 py-12">
+      {/* LoginForm lit ?redirect= (useSearchParams) : rendu côté client uniquement */}
+      <Suspense fallback={<p className="text-sm text-muted">Chargement…</p>}>
+        <LoginForm />
+      </Suspense>
+    </section>
   );
 }
