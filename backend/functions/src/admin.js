@@ -12,8 +12,9 @@ if (admin.apps.length === 0) {
 const db = admin.firestore();
 const auth = admin.auth();
 const storage = admin.storage();
-const FieldValue = admin.firestore.FieldValue;
-const Timestamp = admin.firestore.Timestamp;
+// Import modulaire : `admin.firestore.FieldValue` est undefined dans l'émulateur
+// Functions (il remplace `admin.firestore`). Ce chemin marche partout.
+const { FieldValue, Timestamp } = require('firebase-admin/firestore');
 
 // Paramètres Firestore recommandés (ignore les undefined plutôt que de crasher)
 db.settings({ ignoreUndefinedProperties: true });

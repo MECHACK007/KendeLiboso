@@ -33,6 +33,25 @@ kendeliboso-backend/
 
 ---
 
+## 0. Développement local (émulateurs, sans projet Firebase réel)
+
+Prérequis : `npm install -g firebase-tools` et Java.
+
+```bash
+cd functions && npm install && cd ..
+npm run emulators        # = firebase emulators:start --project demo-kendeliboso
+```
+
+- Interface des émulateurs : http://127.0.0.1:4000
+- Le projet `demo-kendeliboso` est fictif : rien n'est envoyé chez Google, rien n'est facturé.
+- `functions/.runtimeconfig.json` (non versionné) fournit des valeurs factices
+  à `functions.config()` en local.
+- Frontend : `frontend/.env.local` avec `NEXT_PUBLIC_USE_FIREBASE_EMULATORS=true`.
+- Limites : connexion Google/GitHub simulée, pas d'emails envoyés,
+  webhooks GitHub non joignables, chiffrement KMS indisponible.
+
+---
+
 ## 1. Étapes d'implémentation — dans l'ordre exact
 
 ### Étape 1 — Prérequis
