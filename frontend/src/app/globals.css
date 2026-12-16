@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+/* Palette KendeLiboso (CDCF v2.0 + email d'invitation du backend) */
+:root {
+  --background: #0a1628;
+  --foreground: #f1f5f9;
+  --surface: #0f1f38;
+  --border: #1e3352;
+  --muted: #94a3b8;
+  --cyan: #06b6d4;
+  --emerald: #10b981;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-border: var(--border);
+  --color-muted: var(--muted);
+  --color-cyan: var(--cyan);
+  --color-emerald: var(--emerald);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+}

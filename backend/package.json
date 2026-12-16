@@ -1,0 +1,8 @@
+{
+  "name": "kendeliboso-backend",
+  "private": true,
+  "description": "Scripts de développement local (émulateurs Firebase)",
+  "scripts": {
+    "emulators": "firebase emulators:start --project demo-kendeliboso"
+  }
+}

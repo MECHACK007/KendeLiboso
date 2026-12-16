@@ -1,0 +1,134 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ───────────────────────────────────────────────
+    // FONCTIONS UTILITAIRES
+    // ───────────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(projectData) {
+      return isSignedIn() && request.auth.uid == projectData.ownerId;
+    }
+
+    function isMember(projectData) {
+      return isSignedIn() && (
+        request.auth.uid == projectData.ownerId ||
+        request.auth.uid in projectData.members
+      );
+    }
+
+    function isObserver(projectData) {
+      return isSignedIn() && request.auth.uid in projectData.get('observers', []);
+    }
+
+    function hasAccess(projectData) {
+      return isMember(projectData) || isObserver(projectData);
+    }
+
+    function getProject(projectId) {
+      return get(/databases/$(database)/documents/projects/$(projectId)).data;
+    }
+
+    // ───────────────────────────────────────────────
+    // COLLECTION : users
+    // ───────────────────────────────────────────────
+    match /users/{userId} {
+      // Tout utilisateur connecté peut voir les profils publics (avatars, noms)
+      allow read: if isSignedIn();
+      // Un utilisateur ne peut écrire QUE son propre profil
+      allow write: if isSignedIn() && request.auth.uid == userId;
+
+      // Badges : lecture publique, écriture UNIQUEMENT via Cloud Functions
+      // (Admin SDK contourne les règles, donc aucune règle "allow write" ici
+      // signifie : le client ne peut jamais écrire de badges lui-même)
+      match /badges/{badgeId} {
+        allow read: if isSignedIn();
+        allow write: if false;
+      }
+    }
+
+    // ───────────────────────────────────────────────
+    // COLLECTION : _secrets (tokens GitHub chiffrés)
+    // JAMAIS accessible côté client, lecture ET écriture interdites.
+    // Seules les Cloud Functions (Admin SDK) y accèdent.
+    // ───────────────────────────────────────────────
+    match /_secrets/{userId} {
+      allow read, write: if false;
+    }
+
+    // ───────────────────────────────────────────────
+    // COLLECTION : _rateLimits (interne aux Cloud Functions)
+    // ───────────────────────────────────────────────
+    match /_rateLimits/{key} {
+      allow read, write: if false;
+    }
+
+    // ───────────────────────────────────────────────
+    // COLLECTION : projects
+    // ───────────────────────────────────────────────
+    match /projects/{projectId} {
+      allow read: if hasAccess(resource.data);
+      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
+      allow update: if isOwner(resource.data);
+      allow delete: if isOwner(resource.data);
+
+      // ── Sous-collection : milestones (jalons / camps de base) ──
+      match /milestones/{milestoneId} {
+        allow read: if hasAccess(getProject(projectId));
+        allow write: if isOwner(getProject(projectId));
+      }
+
+      // ── Sous-collection : tasks ──
+      match /tasks/{taskId} {
+        allow read: if hasAccess(getProject(projectId));
+
+        // L'Admin peut tout créer/supprimer
+        allow create, delete: if isOwner(getProject(projectId));
+
+        // L'Admin peut tout modifier
+        allow update: if isOwner(getProject(projectId)) ||
+          // Le Collaborateur assigné ne peut modifier QUE le statut de SA tâche
+          (
+            isMember(getProject(projectId)) &&
+            request.auth.uid in resource.data.assignedTo &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'updatedAt'])
+          );
+
+        match /comments/{commentId} {
+          allow read: if hasAccess(getProject(projectId));
+          allow create: if isMember(getProject(projectId));
+          allow update, delete: if isSignedIn() && request.auth.uid == resource.data.authorId;
+        }
+      }
+
+      // ── Sous-collection : commits (écrite uniquement par Cloud Functions) ──
+      match /commits/{commitId} {
+        allow read: if hasAccess(getProject(projectId));
+        allow write: if false;
+      }
+
+      // ── Sous-collection : activity (feed temps réel) ──
+      match /activity/{activityId} {
+        allow read: if hasAccess(getProject(projectId));
+        // Le client peut créer des entrées d'activité légères (ex: commentaire)
+        // mais pas celles de type "commit"/"milestone" réservées aux Functions
+        allow create: if isMember(getProject(projectId)) &&
+          request.resource.data.type in ['comment', 'task_update'];
+        allow update, delete: if false;
+      }
+
+      // ── Sous-collection : invitations (écrite uniquement par Cloud Functions) ──
+      match /invitations/{token} {
+        // Lecture restreinte à l'admin (liste des invités) — l'acceptation
+        // passe par la Cloud Function acceptInvite, pas une lecture directe
+        allow read: if isOwner(getProject(projectId));
+        allow write: if false;
+      }
+    }
+  }
+}

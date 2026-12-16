@@ -1,0 +1,100 @@
+/**
+ * Modèle de données — aligné sur backend/firestore.rules,
+ * backend/functions et la section 5 du CDCF v2.0.
+ */
+import type { Timestamp } from "firebase/firestore";
+
+export type CameraMode = "satellite" | "orbital" | "ascension" | "macro";
+export type AscensionTheme = "mountain" | "volcano" | "rocket";
+export type ProjectRole = "admin" | "collaborator" | "observer";
+export type TaskStatus = "TODO" | "IN_PROGRESS" | "IN_REVIEW" | "DONE";
+export type MilestoneStatus = "PENDING" | "COMPLETED";
+export type ProjectStatus = "ACTIVE" | "ARCHIVED";
+export type BadgeType = "SUMMIT" | "FIRST_COMMIT" | "SPEED_CLIMBER" | "TEAM_PLAYER";
+
+// users/{uid}
+export interface UserProfile {
+  uid: string;
+  displayName?: string;
+  email?: string;
+  photoURL?: string;
+  projectIds?: string[];
+  githubId?: string;
+  githubUsername?: string;
+  githubAvatarUrl?: string;
+  cameraPrefs?: { reduceMotion: boolean; defaultMode: CameraMode };
+}
+
+// users/{uid}/badges/{id}
+export interface Badge {
+  id: string;
+  projectId: string;
+  projectName: string;
+  earnedAt: Timestamp;
+  type: BadgeType;
+}
+
+// projects/{id}
+export interface Project {
+  id: string;
+  name: string;
+  description?: string;
+  ownerId: string;
+  members: string[];
+  observers?: string[];
+  targetDate?: Timestamp;
+  status?: ProjectStatus;
+  progress?: number;
+  tasksTotal?: number;
+  tasksDone?: number;
+  ascensionTheme: AscensionTheme;
+  ceremonyCompleted?: boolean;
+  timelapseUrl?: string | null;
+  githubRepo?: {
+    owner: string;
+    name: string;
+    webhookId?: string;
+    defaultBranch: string;
+    taskRefPattern: string; // ex: "#task-"
+  };
+}
+
+// projects/{id}/milestones/{id} — « Camps de Base »
+export interface Milestone {
+  id: string;
+  name: string;
+  threshold: number; // 25 | 50 | 75 | 100
+  status: MilestoneStatus;
+  completedAt?: Timestamp;
+}
+
+// projects/{id}/tasks/{id}
+export interface Task {
+  id: string;
+  title: string;
+  description?: string;
+  status: TaskStatus;
+  assignedTo: string[];
+  milestoneId?: string;
+  updatedAt?: Timestamp;
+}
+
+// projects/{id}/commits/{id} (écrit uniquement par les Cloud Functions)
+export interface Commit {
+  sha: string;
+  author: string;
+  authorUid?: string;
+  message: string;
+  linkedTaskId?: string;
+  url: string;
+  branch: string;
+  createdAt: Timestamp;
+}
+
+// projects/{id}/activity/{id}
+export interface Activity {
+  id: string;
+  type: "commit" | "milestone" | "comment" | "task_update" | string;
+  message: string;
+  createdAt: Timestamp;
+}

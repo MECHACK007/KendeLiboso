@@ -1,0 +1,34 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Avatars utilisateurs — chacun gère le sien, max 2MB, images uniquement
+    match /avatars/{userId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn()
+        && request.auth.uid == userId
+        && request.resource.size < 2 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Pièces jointes de tâches — tout membre connecté peut lire/écrire,
+    // max 10MB. Le contrôle d'appartenance au projet est fait côté
+    // Cloud Function lors de l'upload (URL signée), Storage Rules ne
+    // connaissant pas la structure Firestore par défaut.
+    match /projects/{projectId}/tasks/{taskId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn()
+        && request.resource.size < 10 * 1024 * 1024;
+    }
+
+    // Tout le reste est interdit par défaut
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

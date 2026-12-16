@@ -1,0 +1,33 @@
+/**
+ * Point d'entrée principal des Cloud Functions KendeLiboso.
+ * Chaque fonction est définie dans son propre fichier (src/...) pour
+ * garder le code lisible et faciliter les tests unitaires isolés.
+ */
+const functions = require('firebase-functions');
+
+// ── Triggers Firestore (réagissent aux écritures) ──
+const { onTaskWrite } = require('./src/triggers/tasks');
+const { onUserCreate, onUserDelete } = require('./src/triggers/auth');
+
+// ── Fonctions HTTP / Callable ──
+const { app: githubWebhookApp } = require('./src/http/githubWebhook');
+const { sendInvite } = require('./src/http/sendInvite');
+const { acceptInvite } = require('./src/http/acceptInvite');
+const { linkGithubAccount } = require('./src/http/linkGithubAccount');
+const { createGithubWebhook } = require('./src/http/createGithubWebhook');
+
+// Triggers
+exports.onTaskWrite = onTaskWrite;
+exports.onUserCreate = onUserCreate;
+exports.onUserDelete = onUserDelete;
+
+// HTTP endpoint public (vérifié par signature HMAC, voir githubWebhook.js)
+exports.githubWebhook = functions
+  .runWith({ memory: '256MB', timeoutSeconds: 30 })
+  .https.onRequest(githubWebhookApp);
+
+// Fonctions callable (authentification Firebase obligatoire)
+exports.sendInvite = sendInvite;
+exports.acceptInvite = acceptInvite;
+exports.linkGithubAccount = linkGithubAccount;
+exports.createGithubWebhook = createGithubWebhook;
