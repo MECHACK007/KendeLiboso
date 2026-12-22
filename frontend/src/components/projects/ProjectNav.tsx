@@ -8,6 +8,7 @@ const TABS = [
   { href: "/dashboard", label: "Vue d'Élan" },
   { href: "/tasks", label: "Tâches" },
   { href: "/camps", label: "Camps de base" },
+  { href: "/summit", label: "Sommet" },
   { href: "/team", label: "Équipe" },
   { href: "/reports", label: "Rapports" },
   { href: "/github", label: "GitHub" },

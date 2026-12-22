@@ -9,7 +9,12 @@ export type AscensionTheme = "mountain" | "volcano" | "rocket";
 export type ProjectRole = "admin" | "collaborator" | "observer";
 export type TaskStatus = "TODO" | "IN_PROGRESS" | "IN_REVIEW" | "DONE";
 export type MilestoneStatus = "PENDING" | "COMPLETED";
-export type ProjectStatus = "ACTIVE" | "ARCHIVED";
+/**
+ * ACTIVE : en cours. COMPLETED : sommet atteint (100 %), posé une seule fois
+ * par le trigger onTaskWrite. ARCHIVED : rangé par le chef, en lecture seule.
+ * Décision du 22 déc. 2026 : le front suit les statuts du serveur.
+ */
+export type ProjectStatus = "ACTIVE" | "COMPLETED" | "ARCHIVED";
 export type BadgeType = "SUMMIT" | "FIRST_COMMIT" | "SPEED_CLIMBER" | "TEAM_PLAYER";
 
 // users/{uid}
@@ -25,6 +30,8 @@ export interface UserProfile {
   githubAvatarUrl?: string;
   githubLinkedAt?: Timestamp;
   cameraPrefs?: { reduceMotion: boolean; defaultMode: CameraMode };
+  /** Fournisseur de la première connexion, écrit par onUserCreate. */
+  provider?: string;
   /** Saisi à l'onboarding (écran 1). */
   teamName?: string;
   /** Posé à la fin de l'onboarding, même sans projet créé. */
@@ -56,6 +63,14 @@ export interface Project {
   tasksTotal?: number;
   tasksDone?: number;
   ascensionTheme: AscensionTheme;
+  /** Posé avec status COMPLETED quand la progression atteint 100 %. */
+  completedAt?: Timestamp;
+  /**
+   * Sommet atteint : posé à true par le serveur avec COMPLETED. Chaque membre
+   * voit ensuite l'écran de félicitations une fois (projects/{id}/summitSeen/{uid}).
+   */
+  ceremonyPending?: boolean;
+  /** Ancien champ des projets créés avant le 22 déc. 2026 (plus écrit). */
   ceremonyCompleted?: boolean;
   timelapseUrl?: string | null;
   createdAt?: Timestamp;

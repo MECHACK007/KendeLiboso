@@ -15,6 +15,7 @@ import { CAMP_THRESHOLDS, THEMES } from "@/components/ascension/themes";
 import { formatShort, useMediaQuery, useToday, useWebglSupport } from "@/lib/clientHooks";
 import type { Milestone, Project, ProjectRole } from "@/lib/types";
 import { roleIn, watchMilestones, watchMyProjects, type MyProjects } from "@/services/projects";
+import { isSummitReached } from "@/services/summit";
 
 const AscensionPreview = dynamic(() => import("@/components/ascension/AscensionPreview"), {
   ssr: false,
@@ -54,7 +55,7 @@ export function MyMountains() {
   const team = state.profile?.teamName;
 
   // Chiffres de la chaîne
-  const summits = sorted.filter((p) => p.ceremonyCompleted || (p.progress ?? 0) >= 100).length;
+  const summits = sorted.filter((p) => isSummitReached(p) || (p.progress ?? 0) >= 100).length;
   const tasksDone = sorted.reduce((n, p) => n + (p.tasksDone ?? 0), 0);
   const tasksTotal = sorted.reduce((n, p) => n + (p.tasksTotal ?? 0), 0);
   const nextDeadline = active
@@ -326,7 +327,7 @@ function MountainCard({ project, role, today, animate }: { project: Project; rol
   const progress = clampPct(project.progress);
   const days = daysUntil(project, today);
   const pace = paceOf(project, today);
-  const summit = project.ceremonyCompleted || progress >= 100;
+  const summit = isSummitReached(project) || progress >= 100;
   const team = 1 + (project.members?.length ?? 0);
 
   return (

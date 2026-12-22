@@ -6,6 +6,8 @@
  * (vol vers un camp au clic), 4 modes de caméra (touches 1 à 4), mini-carte
  * holographique, réduction de mouvement mémorisée dans le profil, repli 2D.
  * Après une fusion du chef, la fenêtre après fusion s'ouvre une fois par membre.
+ * Au sommet (projet COMPLETED), la fenêtre « Sommet atteint » s'ouvre une fois
+ * par membre, après celle de la fusion.
  */
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -14,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { MiniMap, type MiniMapHandle } from "@/components/ascension/MiniMap";
 import { MergeWindow } from "@/components/projects/MergeWindow";
+import { SummitWindow } from "@/components/summit/SummitWindow";
 import { MountainArt } from "@/components/ascension/MountainArt";
 import { ThemeIcon } from "@/components/ascension/ThemeIcon";
 import { CAMP_THRESHOLDS, THEMES } from "@/components/ascension/themes";
@@ -22,6 +25,7 @@ import type { CameraMode, MergeEvent, Milestone, Project, ProjectRole } from "@/
 import { markMergesSeen, watchUnseenMerges } from "@/services/merges";
 import { getProfile, saveCameraPrefs } from "@/services/profile";
 import { roleIn, watchMilestones, watchProject } from "@/services/projects";
+import { hasSeenSummit, isSummitReached, markSummitSeen } from "@/services/summit";
 
 const AscensionPreview = dynamic(() => import("@/components/ascension/AscensionPreview"), {
   ssr: false,
@@ -61,6 +65,31 @@ export function ProjectMountain() {
   const dismissed = useRef(new Set<string>());
 
   useEffect(() => watchProject(projectId, (data) => setProject({ id: projectId, data })), [projectId]);
+
+  // Fenêtre du sommet : true = à montrer, false = déjà vue ou fermée.
+  const [summit, setSummit] = useState<{ projectId: string; show: boolean } | null>(null);
+  const reached = project?.id === projectId && !!project.data && isSummitReached(project.data);
+  useEffect(() => {
+    if (!user || !reached) return;
+    let alive = true;
+    hasSeenSummit(projectId, user.uid).then((seen) => {
+      // Marque illisible (null) : on n'ouvre pas la fenêtre au hasard.
+      if (alive) setSummit((cur) => (cur?.projectId === projectId ? cur : { projectId, show: seen === false }));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [projectId, user, reached]);
+  const summitMarked = useRef<string | null>(null);
+  const markSummit = useCallback(() => {
+    if (!user || summitMarked.current === projectId) return;
+    summitMarked.current = projectId;
+    markSummitSeen(projectId, user.uid);
+  }, [projectId, user]);
+  const closeSummit = useCallback(() => {
+    markSummit();
+    setSummit({ projectId, show: false });
+  }, [markSummit, projectId]);
   useEffect(() => watchMilestones(projectId, (list) => setMilestones({ id: projectId, list })), [projectId]);
 
   // Fusions du chef pas encore vues : une fusion faite pendant la visite s'ajoute à la fenêtre ouverte.
@@ -382,6 +411,18 @@ export function ProjectMountain() {
             const i = CAMP_THRESHOLDS.indexOf(threshold as (typeof CAMP_THRESHOLDS)[number]);
             if (i >= 0) flyTo(i);
           }}
+        />
+      )}
+
+      {/* ── Fenêtre du sommet (après celle de la fusion) ── */}
+      {user && mergeEvents.length === 0 && summit?.projectId === p.id && summit.show && (
+        <SummitWindow
+          projectId={p.id}
+          projectName={p.name}
+          accent={info.accent}
+          reduceMotion={reduceMotion}
+          onSeen={markSummit}
+          onClose={closeSummit}
         />
       )}
     </div>

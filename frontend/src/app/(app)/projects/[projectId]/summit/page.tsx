@@ -1,15 +1,19 @@
 import type { Metadata } from "next";
-import { PagePlaceholder } from "@/components/PagePlaceholder";
+import { Suspense } from "react";
+import { SummitScreen } from "@/components/summit/SummitScreen";
+import { Loading } from "@/components/tasks/taskUi";
 
 export const metadata: Metadata = { title: "Le Sommet" };
 
+/**
+ * CDCF Phase E — Sommet simple (version stable, 22 déc. 2026) :
+ * écran de félicitations et badge « Sommet Atteint ». La cérémonie filmée,
+ * le Time-Lapse et les effets 3D avancés viendront dans une version suivante.
+ */
 export default function Page() {
   return (
-    <PagePlaceholder
-      title={"Le Sommet"}
-      
-      cdcf={"Phase E — Étapes 17-19 · §4.2-4.3"}
-      todo={["Cérémonie du Sommet : caméra en envol, drapeau cyan/émeraude, confettis","Écran de félicitations nominatif par contributeur","Time-Lapse de l'Ascension (timelapseUrl), export MP4","Projet ARCHIVED en lecture seule"]}
-    />
+    <Suspense fallback={<Loading label="Chargement…" />}>
+      <SummitScreen />
+    </Suspense>
   );
 }
