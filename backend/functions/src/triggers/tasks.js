@@ -8,6 +8,7 @@
  */
 const functions = require('firebase-functions');
 const { db, FieldValue } = require('../admin');
+const { takenBy } = require('../utils/taskActivity');
 
 exports.onTaskWrite = functions.firestore
   .document('projects/{projectId}/tasks/{taskId}')
@@ -16,6 +17,21 @@ exports.onTaskWrite = functions.firestore
 
     const before = change.before.exists ? change.before.data() : null;
     const after = change.after.exists ? change.after.data() : null;
+
+    // Tâche prise : personne n'y était assigné, quelqu'un l'est maintenant.
+    // Entrée d'activité pour la Vue d'Élan (seules les Functions écrivent ce type).
+    const taken = takenBy(before, after);
+    if (taken) {
+      await db.collection('projects').doc(projectId).collection('activity').add({
+        type: 'task_taken',
+        message: `#task-${after.number} prise`,
+        taskId: context.params.taskId,
+        taskNumber: after.number ?? null,
+        taskTitle: String(after.title || '').slice(0, 140),
+        assignees: taken,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    }
 
     // Évite les boucles infinies : si rien n'a changé sur le champ status, on sort
     if (before && after && before.status === after.status) return null;

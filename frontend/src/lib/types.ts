@@ -177,9 +177,23 @@ export interface Commit {
 // projects/{id}/activity/{id}
 export interface Activity {
   id: string;
-  type: "commit" | "milestone" | "comment" | "task_update" | string;
+  /**
+   * Écrits par les Cloud Functions : merge, task_taken, member_joined,
+   * milestone, commit, release, github_link, github_ignored.
+   * Les clients ne peuvent créer que comment et task_update.
+   */
+  type: "merge" | "task_taken" | "member_joined" | "milestone" | "commit" | "comment" | "task_update" | string;
   message: string;
   createdAt: Timestamp;
+  /** Lien GitHub (fusion, release). */
+  url?: string;
+  /** member_joined : la personne arrivée. */
+  uid?: string;
+  /** task_taken : la tâche et les personnes qui l'ont prise. */
+  taskId?: string;
+  taskNumber?: number | null;
+  taskTitle?: string;
+  assignees?: string[];
 }
 
 /**
