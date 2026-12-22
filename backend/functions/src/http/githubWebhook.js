@@ -90,7 +90,7 @@ app.post('/', async (req, res) => {
 
 /**
  * Traite un événement push : extrait les commits, les enregistre,
- * et tente de lier chaque commit à une tâche via le pattern #task-XXX.
+ * et lie chaque commit aux tâches citées par leur numéro court (#task-12).
  */
 async function handlePushEvent(projectId, payload) {
   const commits = payload.commits || [];
@@ -99,7 +99,8 @@ async function handlePushEvent(projectId, payload) {
 
   for (const commit of commits) {
     const message = sanitizeText(commit.message, 500);
-    const taskRef = extractTaskReference(message);
+    const taskNumbers = extractTaskNumbers(message);
+    const taskRefs = taskNumbers.map(taskIdFor);
 
     const commitRef = db.collection('projects').doc(projectId)
       .collection('commits').doc(commit.id.substring(0, 12));
@@ -112,7 +113,10 @@ async function handlePushEvent(projectId, payload) {
       message,
       url: commit.url,
       branch,
-      linkedTaskRef: taskRef,
+      // Identifiants des tâches citées (task_12 pour #task-12) : l'écran de
+      // détail d'une tâche liste ses commits avec array-contains.
+      linkedTaskRef: taskRefs[0] || null,
+      linkedTaskRefs: taskRefs,
       createdAt: FieldValue.serverTimestamp(),
     });
 
@@ -127,9 +131,9 @@ async function handlePushEvent(projectId, payload) {
       createdAt: FieldValue.serverTimestamp(),
     });
 
-    // Si le commit référence une tâche, on la fait avancer (TODO -> IN_PROGRESS)
-    if (taskRef) {
-      await tryAdvanceTaskStatus(projectId, taskRef, 'IN_PROGRESS', commit);
+    // Chaque tâche citée avance (TODO -> IN_PROGRESS)
+    for (const n of taskNumbers) {
+      await tryAdvanceTaskStatus(projectId, n, 'IN_PROGRESS', commit);
     }
   }
 
@@ -142,14 +146,16 @@ async function handlePushEvent(projectId, payload) {
 async function handlePullRequestEvent(projectId, payload) {
   const action = payload.action; // opened, closed, merged...
   const pr = payload.pull_request;
-  const taskRef = extractTaskReference(pr.title + ' ' + (pr.body || ''));
+  const taskNumbers = extractTaskNumbers(`${pr.title || ''} ${pr.body || ''}`);
 
-  if (!taskRef) return;
-
-  if (action === 'opened' || action === 'ready_for_review') {
-    await tryAdvanceTaskStatus(projectId, taskRef, 'IN_REVIEW', null);
-  } else if (action === 'closed' && pr.merged) {
-    await tryAdvanceTaskStatus(projectId, taskRef, 'DONE', null);
+  for (const n of taskNumbers) {
+    if (action === 'opened' || action === 'ready_for_review') {
+      await tryAdvanceTaskStatus(projectId, n, 'IN_REVIEW', null);
+    } else if (action === 'closed' && pr.merged) {
+      // TODO (écran GitHub) : ne compter que la fusion dans la branche suivie,
+      // faite par le chef (décision du 22 déc. 2026, point 1).
+      await tryAdvanceTaskStatus(projectId, n, 'DONE', null);
+    }
   }
 }
 
@@ -170,12 +176,38 @@ async function handleReleaseEvent(projectId, payload) {
 }
 
 /**
- * Extrait une référence de tâche depuis un message (#task-042 -> "task_042").
+ * Numéros courts cités dans un message : « Fix #task-12 et #task-7 » -> [12, 7].
+ * Les zéros de tête sont ignorés (#task-012 = #task-12). 5 tâches au plus par
+ * message, pour qu'un commit ne puisse pas balayer tout un projet.
  * Pattern configurable par projet à terme (project.githubRepo.taskRefPattern).
  */
-function extractTaskReference(text) {
-  const match = text.match(/#task-(\w+)/i);
-  return match ? `task_${match[1]}` : null;
+const MAX_TASKS_PER_MESSAGE = 5;
+
+function extractTaskNumbers(text) {
+  const numbers = new Set();
+  for (const match of String(text || '').matchAll(/#task-(\d{1,9})\b/gi)) {
+    const n = parseInt(match[1], 10);
+    if (n >= 1) numbers.add(n);
+    if (numbers.size >= MAX_TASKS_PER_MESSAGE) break;
+  }
+  return [...numbers];
+}
+
+/** Identifiant Firestore d'une tâche : le compteur du projet donne task_<numéro>. */
+function taskIdFor(n) {
+  return `task_${n}`;
+}
+
+/**
+ * Retrouve une tâche par son numéro court : d'abord le document task_<n>
+ * (cas normal, créé avec le compteur), sinon une requête sur le champ number.
+ */
+async function findTaskByNumber(projectId, n) {
+  const tasks = db.collection('projects').doc(projectId).collection('tasks');
+  const direct = await tasks.doc(taskIdFor(n)).get();
+  if (direct.exists) return direct;
+  const snap = await tasks.where('number', '==', n).limit(1).get();
+  return snap.empty ? null : snap.docs[0];
 }
 
 /**
@@ -184,11 +216,10 @@ function extractTaskReference(text) {
  */
 const STATUS_ORDER = ['TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE'];
 
-async function tryAdvanceTaskStatus(projectId, taskId, newStatus, commit) {
-  const taskRef = db.collection('projects').doc(projectId)
-    .collection('tasks').doc(taskId);
-  const taskSnap = await taskRef.get();
-  if (!taskSnap.exists) return;
+async function tryAdvanceTaskStatus(projectId, taskNumber, newStatus, commit) {
+  const taskSnap = await findTaskByNumber(projectId, taskNumber);
+  if (!taskSnap) return;
+  const taskRef = taskSnap.ref;
 
   const current = taskSnap.data().status || 'TODO';
   const currentIdx = STATUS_ORDER.indexOf(current);

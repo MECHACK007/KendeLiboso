@@ -65,6 +65,100 @@ service cloud.firestore {
     }
 
     // ───────────────────────────────────────────────
+    // TÂCHES : numéro court, création, modification
+    // ───────────────────────────────────────────────
+
+    // Document d'une tâche à partir de son numéro : task_12 pour #task-12
+    function taskPath(projectId, n) {
+      return path('/databases/' + database + '/documents/projects/' + projectId + '/tasks/task_' + string(n));
+    }
+
+    function counterPath(projectId) {
+      return /databases/$(database)/documents/projects/$(projectId)/counters/tasks;
+    }
+
+    // Le chef et ses collaborateurs (members ne contient pas le chef)
+    function teamOf(p) {
+      return p.get('members', []).concat([p.ownerId]);
+    }
+
+    // Titre : 1 à 140 caractères, pas uniquement des espaces (TASK_TITLE_MAX côté front)
+    function validTaskTitle(t) {
+      return t is string && t.size() >= 1 && t.size() <= 140 && !t.matches('\\s*');
+    }
+
+    // Description : facultative, 4000 caractères au plus (TASK_DESCRIPTION_MAX)
+    function validTaskDescription(d) {
+      return d == null || (d is string && d.size() <= 4000);
+    }
+
+    // Camp : aucun, ou un camp qui existe dans ce projet
+    function validMilestoneRef(projectId, m) {
+      return m == null || (m is string &&
+        exists(/databases/$(database)/documents/projects/$(projectId)/milestones/$(m)));
+    }
+
+    // Assignés : 5 au plus. Le chef choisit dans l'équipe ; un collaborateur
+    // ne peut assigner que lui-même (ou personne).
+    function validAssignees(p, uids) {
+      return uids is list && uids.size() <= 5 &&
+        ((isOwner(p) && uids.hasOnly(teamOf(p))) || uids.hasOnly([request.auth.uid]));
+    }
+
+    function taskFields() {
+      return ['number', 'title', 'description', 'status', 'assignedTo', 'milestoneId',
+        'createdBy', 'createdAt', 'updatedAt'];
+    }
+
+    // Création : le numéro est celui que le compteur prend dans la même
+    // transaction (getAfter), l'identifiant est task_<numéro>, la tâche
+    // naît « À faire ».
+    function validNewTask(p, projectId, taskId, data) {
+      return data.keys().hasOnly(taskFields()) && data.keys().hasAll(taskFields()) &&
+        data.number is int && data.number >= 1 &&
+        taskId == 'task_' + string(data.number) &&
+        getAfter(counterPath(projectId)).data.value == data.number &&
+        data.status == 'TODO' &&
+        validTaskTitle(data.title) &&
+        validTaskDescription(data.description) &&
+        validAssignees(p, data.assignedTo) &&
+        validMilestoneRef(projectId, data.milestoneId) &&
+        data.createdBy == request.auth.uid &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function taskChanged(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasAny(keys);
+    }
+
+    // Modification par un membre (chef ou collaborateur) :
+    //  - une tâche terminée est figée ;
+    //  - numéro, auteur et date de création ne bougent jamais ;
+    //  - titre, description, camp : le chef ou l'auteur de la tâche ;
+    //  - assignés : le chef, ou un collaborateur qui prend une tâche libre ;
+    //  - statut : le chef ou une personne assignée, entre TODO, IN_PROGRESS
+    //    et IN_REVIEW. DONE vient seulement du webhook GitHub.
+    function validTaskUpdate(p, projectId) {
+      let d = request.resource.data;
+      let before = resource.data;
+      let isAuthor = before.get('createdBy', '') == request.auth.uid;
+      let isAssignee = request.auth.uid in before.get('assignedTo', []);
+      return before.status != 'DONE' &&
+        d.diff(before).affectedKeys().hasOnly(['title', 'description', 'milestoneId', 'assignedTo', 'status', 'updatedAt']) &&
+        d.updatedAt == request.time &&
+        (!taskChanged(['title', 'description', 'milestoneId']) || isOwner(p) || isAuthor) &&
+        (!taskChanged(['title']) || validTaskTitle(d.title)) &&
+        (!taskChanged(['description']) || validTaskDescription(d.description)) &&
+        (!taskChanged(['milestoneId']) || validMilestoneRef(projectId, d.milestoneId)) &&
+        (!taskChanged(['assignedTo']) ||
+          (isOwner(p) && validAssignees(p, d.assignedTo)) ||
+          (before.get('assignedTo', []).size() == 0 && d.assignedTo == [request.auth.uid])) &&
+        (!taskChanged(['status']) ||
+          ((isOwner(p) || isAssignee) && d.status in ['TODO', 'IN_PROGRESS', 'IN_REVIEW']));
+    }
+
+    // ───────────────────────────────────────────────
     // COLLECTION : users
     // ───────────────────────────────────────────────
     match /users/{userId} {
@@ -132,22 +226,42 @@ service cloud.firestore {
         allow write: if isOwner(getProject(projectId));
       }
 
+      // ── Sous-collection : counters (numéros courts des tâches) ──
+      // counters/tasks = { value: N } : dernier numéro donné. Il n'avance que
+      // d'une unité, et seulement dans la même transaction que la création de
+      // la tâche task_N (existsAfter). Personne ne peut le remettre à zéro.
+      match /counters/{counterId} {
+        allow read: if hasAccess(getProject(projectId));
+        allow create: if counterId == 'tasks' && isMember(getProject(projectId)) &&
+          request.resource.data.keys().hasOnly(['value']) &&
+          request.resource.data.value == 1 &&
+          existsAfter(taskPath(projectId, 1));
+        allow update: if counterId == 'tasks' && isMember(getProject(projectId)) &&
+          request.resource.data.keys().hasOnly(['value']) &&
+          request.resource.data.value is int &&
+          request.resource.data.value == resource.data.value + 1 &&
+          existsAfter(taskPath(projectId, request.resource.data.value));
+        allow delete: if false;
+      }
+
       // ── Sous-collection : tasks ──
+      // Décisions du 22 déc. 2026 :
+      //  - le chef ET les collaborateurs créent des tâches ;
+      //  - l'identifiant est task_N, N venant du compteur (#task-N dans GitHub) ;
+      //  - DONE (« Terminée ») ne vient QUE du webhook GitHub (Admin SDK) :
+      //    aucun client ne peut le poser, ni sortir une tâche de DONE.
       match /tasks/{taskId} {
         allow read: if hasAccess(getProject(projectId));
 
-        // L'Admin peut tout créer/supprimer
-        allow create, delete: if isOwner(getProject(projectId));
+        allow create: if isMember(getProject(projectId)) &&
+          validNewTask(getProject(projectId), projectId, taskId, request.resource.data);
 
-        // L'Admin peut tout modifier
-        allow update: if isOwner(getProject(projectId)) ||
-          // Le Collaborateur assigné ne peut modifier QUE le statut de SA tâche
-          (
-            isMember(getProject(projectId)) &&
-            request.auth.uid in resource.data.assignedTo &&
-            request.resource.data.diff(resource.data).affectedKeys()
-              .hasOnly(['status', 'updatedAt'])
-          );
+        allow update: if isMember(getProject(projectId)) &&
+          validTaskUpdate(getProject(projectId), projectId);
+
+        // Le chef supprime une tâche, sauf si elle est terminée (elle compte
+        // dans la progression de la montagne). Le numéro n'est pas réutilisé.
+        allow delete: if isOwner(getProject(projectId)) && resource.data.status != 'DONE';
 
         match /comments/{commentId} {
           allow read: if hasAccess(getProject(projectId));

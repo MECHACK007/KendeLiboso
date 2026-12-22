@@ -1,15 +1,15 @@
 import type { Metadata } from "next";
-import { PagePlaceholder } from "@/components/PagePlaceholder";
+import { Suspense } from "react";
+import { TasksBoard } from "@/components/tasks/TasksBoard";
+import { Loading } from "@/components/tasks/taskUi";
 
 export const metadata: Metadata = { title: "Tâches" };
 
+/** CDCF §4.6 — Tâches du projet, lues côté client (Firestore, temps réel). */
 export default function Page() {
   return (
-    <PagePlaceholder
-      title={"Tâches"}
-      
-      cdcf={"Phase C — Étapes 10-13 · §4.6"}
-      todo={["Liste/kanban TODO → IN_PROGRESS → IN_REVIEW → DONE","Admin : créer, modifier, supprimer, assigner, rattacher à un camp","Collaborateur assigné : changer uniquement le statut","Afficher la référence de commit (#task-042)"]}
-    />
+    <Suspense fallback={<Loading label="Chargement des tâches…" />}>
+      <TasksBoard />
+    </Suspense>
   );
 }

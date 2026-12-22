@@ -78,15 +78,28 @@ export interface Milestone {
   completedAt?: Timestamp;
 }
 
-// projects/{id}/tasks/{id}
+// projects/{id}/tasks/task_{number}
 export interface Task {
+  /** Toujours « task_ » + number : le webhook retrouve la tâche par son numéro court. */
   id: string;
+  /** Numéro court par projet, donné par le compteur projects/{id}/counters/tasks : #task-12. */
+  number: number;
   title: string;
-  description?: string;
+  description?: string | null;
+  /** DONE n'est jamais posé par le client : seulement par le webhook GitHub. */
   status: TaskStatus;
   assignedTo: string[];
-  milestoneId?: string;
+  milestoneId?: string | null;
+  createdBy?: string;
+  createdAt?: Timestamp;
   updatedAt?: Timestamp;
+  /** Dernier commit GitHub qui a fait avancer la tâche (écrit par le webhook). */
+  lastGithubSync?: { sha: string; url: string } | null;
+}
+
+// projects/{id}/counters/tasks — compteur des numéros courts (#task-N)
+export interface TaskCounter {
+  value: number;
 }
 
 // projects/{id}/commits/{id} (écrit uniquement par les Cloud Functions)
@@ -95,7 +108,10 @@ export interface Commit {
   author: string;
   authorUid?: string;
   message: string;
-  linkedTaskId?: string;
+  /** Identifiant de la première tâche citée (« task_12 » pour #task-12). */
+  linkedTaskRef?: string | null;
+  /** Toutes les tâches citées dans le message, par identifiant. */
+  linkedTaskRefs?: string[];
   url: string;
   branch: string;
   createdAt: Timestamp;

@@ -38,11 +38,11 @@ async function recalculateProjectProgress(projectId) {
   const tasksSnap = await db.collection('projects').doc(projectId)
     .collection('tasks').get();
 
-  if (tasksSnap.empty) return;
-
+  // Dernière tâche supprimée : la montagne revient à 0 au lieu de garder
+  // l'ancien pourcentage.
   const total = tasksSnap.size;
   const done = tasksSnap.docs.filter(d => d.data().status === 'DONE').length;
-  const progress = Math.round((done / total) * 100);
+  const progress = total === 0 ? 0 : Math.round((done / total) * 100);
 
   await db.collection('projects').doc(projectId).update({
     progress,
