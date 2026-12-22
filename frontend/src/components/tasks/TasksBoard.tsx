@@ -38,8 +38,9 @@ export function TasksBoard() {
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<Task | null>(null);
 
-  if (project === undefined || (project && tasks === undefined)) return <Loading label="Chargement des tâches…" />;
+  if (project === undefined) return <Loading label="Chargement des tâches…" />;
   if (!project || !user) return <ProjectNotFound />;
+  if (tasks === undefined) return <Loading label="Chargement des tâches…" />;
   if (tasks === null) return <ProjectNotFound />;
 
   const uid = user.uid;
