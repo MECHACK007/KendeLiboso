@@ -17,6 +17,7 @@
 const functions = require('firebase-functions');
 const nodemailer = require('nodemailer');
 const { db } = require('../admin');
+const { SMTP_HOST, SMTP_PASS, SMTP_PORT, SMTP_USER } = require('../config');
 const {
   CODE_TTL_MS,
   LINK_TTL_MS,
@@ -77,16 +78,16 @@ function joinUrl(projectId, inviteId) {
 }
 
 /**
- * Transporteur SMTP. Les identifiants viennent de
- * `firebase functions:config:set smtp.user=... smtp.pass=...`.
+ * Transporteur SMTP. Paramètres SMTP_HOST, SMTP_PORT, SMTP_USER et secret
+ * SMTP_PASS (voir src/config.js) : les fonctions qui envoient un e-mail
+ * déclarent SMTP_PASS dans runWith({ secrets }).
  */
 function buildTransporter() {
-  const config = functions.config().smtp || {};
   return nodemailer.createTransport({
-    host: config.host || 'smtp.sendgrid.net',
-    port: Number(config.port) || 587,
+    host: SMTP_HOST.value() || 'smtp.sendgrid.net',
+    port: SMTP_PORT.value() || 587,
     secure: false,
-    auth: { user: config.user, pass: config.pass },
+    auth: { user: SMTP_USER.value(), pass: SMTP_PASS.value() },
   });
 }
 

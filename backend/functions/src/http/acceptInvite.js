@@ -15,6 +15,7 @@ const { db, FieldValue } = require('../admin');
 const { checkRateLimit } = require('../utils/rateLimit');
 const { MAX_ATTEMPTS, checkCode, sameEmail, maskEmail, resendBlocker } = require('../utils/inviteCode');
 const { inviteRef, secretRef, isSafeId, issueAndSend } = require('../utils/invites');
+const { SMTP_PASS } = require('../config');
 
 const { HttpsError } = functions.https;
 
@@ -96,7 +97,7 @@ exports.getInvitePreview = functions.https.onCall(async (data, context) => {
  * La personne invitée redemande un code. Il part uniquement à l'adresse
  * invitée, jamais ailleurs, et au plus une fois par minute.
  */
-exports.requestInviteCode = functions.https.onCall(async (data, context) => {
+exports.requestInviteCode = functions.runWith({ secrets: [SMTP_PASS] }).https.onCall(async (data, context) => {
   const { uid, email, projectId, inviteId } = readArgs(data, context);
 
   const allowed = await checkRateLimit(`invitecode_${uid}`, 3);

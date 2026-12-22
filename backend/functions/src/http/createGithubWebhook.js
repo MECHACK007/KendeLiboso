@@ -26,6 +26,7 @@ const {
   githubList,
   webhookUrl,
 } = require('../utils/github');
+const { GITHUB_WEBHOOK_SECRET } = require('../config');
 
 const HOOK_EVENTS = ['push', 'pull_request', 'release'];
 
@@ -75,7 +76,7 @@ async function deleteHookQuietly(token, fullName, hookId) {
   }
 }
 
-exports.createGithubWebhook = functions.https.onCall(async (data, context) => {
+exports.createGithubWebhook = functions.runWith({ secrets: [GITHUB_WEBHOOK_SECRET] }).https.onCall(async (data, context) => {
   const { projectId, owner, repo } = data || {};
   const branch = data?.branch || DEFAULT_TRACKED_BRANCH;
   const project = await assertChef(context, projectId);
@@ -87,9 +88,9 @@ exports.createGithubWebhook = functions.https.onCall(async (data, context) => {
     throw new functions.https.HttpsError('invalid-argument', 'Nom de branche invalide');
   }
 
-  const webhookSecret = functions.config().github?.webhook_secret;
+  const webhookSecret = GITHUB_WEBHOOK_SECRET.value();
   if (!webhookSecret) {
-    console.error('github.webhook_secret non configuré');
+    console.error('Secret GITHUB_WEBHOOK_SECRET non configuré');
     throw new functions.https.HttpsError('internal', 'Le serveur n\'est pas encore configuré pour GitHub.');
   }
 

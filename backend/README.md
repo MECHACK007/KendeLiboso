@@ -49,8 +49,10 @@ npm run emulators        # = firebase emulators:start --project demo-kendeliboso
 
 - Interface des émulateurs : http://127.0.0.1:4000
 - Le projet `demo-kendeliboso` est fictif : rien n'est envoyé chez Google, rien n'est facturé.
-- `functions/.runtimeconfig.json` (non versionné) fournit des valeurs factices
-  à `functions.config()` en local.
+- `functions/.secret.local` et `functions/.env.local` (non versionnés) fournissent
+  des valeurs factices aux secrets et paramètres en local, par exemple
+  `GITHUB_WEBHOOK_SECRET=test-secret` dans `.secret.local`.
+- Node 24 (même version que les fonctions déployées, et celle que demande le SDK web Firebase).
 - Frontend : `frontend/.env.local` avec `NEXT_PUBLIC_USE_FIREBASE_EMULATORS=true`.
 - Limites : connexion Google/GitHub simulée, pas d'emails envoyés,
   webhooks GitHub non joignables, chiffrement KMS indisponible.
@@ -108,18 +110,34 @@ gcloud kms keys create github-tokens \
 4. Copier le **Client ID** et générer un **Client Secret**
 5. Dans Firebase Console → Authentication → Sign-in method → GitHub → coller ces valeurs
 
-### Étape 7 — Configurer les secrets serveur
+### Étape 7 — Configurer les secrets et paramètres serveur
 
-Voir `.env.example` pour le détail de chaque commande. Résumé :
+`functions.config()` n'est plus utilisé (Firebase le retire, les déploiements qui
+s'en servent échouent à partir de mars 2027). Tout passe par les *params* Firebase,
+déclarés dans `functions/src/config.js`. Voir `.env.example` pour le détail.
+
+Secrets (Cloud Secret Manager, la CLI demande la valeur, rien dans le dépôt) :
 
 ```bash
-firebase functions:config:set \
-  github.webhook_secret="$(openssl rand -hex 32)" \
-  smtp.host="smtp.sendgrid.net" \
-  smtp.user="apikey" \
-  smtp.pass="TA_CLE_SENDGRID" \
-  kms.key_name="projects/kendeliboso-prod/locations/global/keyRings/kendeliboso-ring/cryptoKeys/github-tokens"
+openssl rand -hex 32                              # valeur à coller pour le secret du webhook
+firebase functions:secrets:set GITHUB_WEBHOOK_SECRET
+firebase functions:secrets:set SMTP_PASS          # clé SMTP (ex. clé d'API SendGrid)
 ```
+
+Paramètres non secrets : copier `functions/.env.example` en
+`functions/.env.kendeliboso-prod` (nom = identifiant du projet Firebase) et le remplir :
+
+```bash
+SMTP_HOST=smtp.sendgrid.net
+SMTP_PORT=587
+SMTP_USER=apikey
+KMS_KEY_NAME=projects/kendeliboso-prod/locations/global/keyRings/kendeliboso-ring/cryptoKeys/github-tokens
+GITHUB_WEBHOOK_URL=
+```
+
+Projet déjà configuré avec l'ancienne méthode (`functions:config:set`) : relire
+les valeurs avec `firebase functions:config:get`, les reporter comme ci-dessus,
+puis redéployer. Les anciennes valeurs ne sont plus lues.
 
 ### Étape 8 — Tester en local avec les émulateurs
 
@@ -138,11 +156,12 @@ firebase deploy --only functions
 
 ### Étape 10 — Récupérer l'URL du webhook et finaliser la config
 
+Si l'URL réelle de `githubWebhook` (affichée à la fin du déploiement) n'est pas
+`https://us-central1-<projet>.cloudfunctions.net/githubWebhook`, la mettre dans
+`GITHUB_WEBHOOK_URL` de `functions/.env.kendeliboso-prod`, puis :
+
 ```bash
-firebase functions:config:get
-# Copier l'URL réelle de githubWebhook, puis :
-firebase functions:config:set github.webhook_url="https://us-central1-kendeliboso-prod.cloudfunctions.net/githubWebhook"
-firebase deploy --only functions:githubWebhook
+firebase deploy --only functions:createGithubWebhook
 ```
 
 ---
@@ -190,7 +209,7 @@ const updateBranch = httpsCallable(functions, 'updateGithubBranch');  // { proje
 Le chef est reconnu par `users/{ownerId}.githubId`, posé par `linkGithubAccount`.
 À la fusion, les tâches visées sont celles citées dans le titre ou la description
 de la PR, et celles citées par les commits déjà reçus sur sa branche.
-Tests : `cd functions && npm test` (Node 22, aucune dépendance).
+Tests : `cd functions && npm test` (Node 24, aucune dépendance). Lint : `npm run lint` (ESLint 10).
 
 ---
 
@@ -221,7 +240,7 @@ Tests : `cd functions && npm test` (Node 22, aucune dépendance).
 | Injection XSS via champs texte | Sanitisation (`sanitizeText`) avant toute écriture Firestore |
 | Modification arbitraire d'une tâche par un collaborateur | Règles Firestore limitent les champs modifiables (`status`, `updatedAt` uniquement) |
 | Usurpation d'une invitation | Vérification que l'email du compte connecté correspond à l'email invité |
-| Fuite de secrets dans le code | Tous les secrets via `firebase functions:config`, jamais en dur, `_secrets` illisible côté client |
+| Fuite de secrets dans le code | Secrets dans Cloud Secret Manager (`defineSecret`), jamais en dur, `_secrets` illisible côté client |
 | Désactivation du webhook par erreurs répétées | La fonction renvoie toujours HTTP 200 à GitHub même en cas d'erreur interne traitée |
 
 ---

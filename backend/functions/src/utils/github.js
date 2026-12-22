@@ -9,6 +9,7 @@ const functions = require('firebase-functions');
 const { db } = require('../admin');
 const { decryptToken } = require('../http/linkGithubAccount');
 const { DEFAULT_TRACKED_BRANCH } = require('./githubRules');
+const { GITHUB_WEBHOOK_URL } = require('../config');
 
 const API = 'https://api.github.com';
 
@@ -95,7 +96,7 @@ async function githubList(token, path, maxPages = 3) {
 
 /** URL publique de la fonction githubWebhook. */
 function webhookUrl() {
-  return functions.config().github?.webhook_url
+  return GITHUB_WEBHOOK_URL.value()
     || `https://us-central1-${process.env.GCLOUD_PROJECT}.cloudfunctions.net/githubWebhook`;
 }
 

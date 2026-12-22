@@ -12,7 +12,6 @@
  * applique les règles de utils/githubRules.js -> écrit dans Firestore ->
  * le trigger onTaskWrite recalcule la montagne.
  */
-const functions = require('firebase-functions');
 const express = require('express');
 const { db, FieldValue } = require('../admin');
 const { verifyGithubSignature, sanitizeText } = require('../utils/security');
@@ -25,6 +24,7 @@ const {
   trackedBranchOf,
 } = require('../utils/githubRules');
 const { buildMergeEvent, mergeEventId } = require('../utils/mergeEvent');
+const { GITHUB_WEBHOOK_SECRET } = require('../config');
 
 const app = express();
 
@@ -39,7 +39,7 @@ app.post('/', async (req, res) => {
   try {
     const signature = req.headers['x-hub-signature-256'];
     const event = req.headers['x-github-event'];
-    const secret = functions.config().github?.webhook_secret;
+    const secret = GITHUB_WEBHOOK_SECRET.value();
 
     if (!secret) {
       console.error('GITHUB_WEBHOOK_SECRET non configuré côté serveur');

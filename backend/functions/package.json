@@ -4,7 +4,7 @@
   "description": "Backend Firebase Cloud Functions pour KendeLiboso - MET-Tech",
   "main": "index.js",
   "engines": {
-    "node": "20"
+    "node": "24"
   },
   "scripts": {
     "serve": "firebase emulators:start --only functions,firestore,auth",

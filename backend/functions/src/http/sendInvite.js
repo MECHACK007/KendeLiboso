@@ -12,6 +12,7 @@ const { assertIsProjectAdmin, sanitizeText, isValidEmail, generateSecureToken } 
 const { checkRateLimit } = require('../utils/rateLimit');
 const { normalizeEmail, resendBlocker } = require('../utils/inviteCode');
 const { inviteRef, secretRef, isSafeId, issueAndSend } = require('../utils/invites');
+const { SMTP_PASS } = require('../config');
 
 const { HttpsError } = functions.https;
 
@@ -44,7 +45,7 @@ function blockerError(blocker) {
 
 /* ─────────────────────────── Inviter ─────────────────────────── */
 
-exports.sendInvite = functions.https.onCall(async (data, context) => {
+exports.sendInvite = functions.runWith({ secrets: [SMTP_PASS] }).https.onCall(async (data, context) => {
   const callerUid = requireAuth(context);
   const { projectId, email, message } = data || {};
   const role = (data && data.role) || 'collaborator';
@@ -114,7 +115,7 @@ exports.sendInvite = functions.https.onCall(async (data, context) => {
 /* ─────────────────────────── Renvoyer ─────────────────────────── */
 
 /** Nouveau code (30 minutes, 5 essais remis à zéro) et nouvel e-mail. */
-exports.resendInvite = functions.https.onCall(async (data, context) => {
+exports.resendInvite = functions.runWith({ secrets: [SMTP_PASS] }).https.onCall(async (data, context) => {
   const callerUid = requireAuth(context);
   const { projectId, inviteId } = data || {};
   const project = await requireChef(callerUid, projectId);

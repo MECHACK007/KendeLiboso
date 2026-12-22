@@ -17,6 +17,7 @@ const { acceptInvite, getInvitePreview, requestInviteCode } = require('./src/htt
 const { linkGithubAccount } = require('./src/http/linkGithubAccount');
 const { createGithubWebhook, updateGithubBranch } = require('./src/http/createGithubWebhook');
 const { listGithubRepos, listGithubBranches } = require('./src/http/githubRepos');
+const { GITHUB_WEBHOOK_SECRET } = require('./src/config');
 
 // Triggers
 exports.onTaskWrite = onTaskWrite;
@@ -27,7 +28,7 @@ exports.onProjectDelete = onProjectDelete;
 
 // HTTP endpoint public (vérifié par signature HMAC, voir githubWebhook.js)
 exports.githubWebhook = functions
-  .runWith({ memory: '256MB', timeoutSeconds: 30 })
+  .runWith({ memory: '256MB', timeoutSeconds: 30, secrets: [GITHUB_WEBHOOK_SECRET] })
   .https.onRequest(githubWebhookApp);
 
 // Fonctions callable (authentification Firebase obligatoire)

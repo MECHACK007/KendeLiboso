@@ -24,8 +24,8 @@ function getKmsClient() {
   return kmsClient;
 }
 
-// Configuré une seule fois au déploiement (voir README section KMS)
-const KMS_KEY_NAME = functions.config().kms?.key_name;
+// Paramètre KMS_KEY_NAME (voir src/config.js et README section KMS), lu à l'appel.
+const { KMS_KEY_NAME } = require('../config');
 
 exports.linkGithubAccount = functions.https.onCall(async (data, context) => {
   if (!context.auth) {
@@ -72,12 +72,17 @@ exports.linkGithubAccount = functions.https.onCall(async (data, context) => {
  * d'usage). En production, envisager un chiffrement enveloppe complet
  * avec DEK locale si le volume de tokens devient important.
  */
-async function encryptToken(plaintext) {
-  if (!KMS_KEY_NAME) {
+function kmsKeyName() {
+  const name = KMS_KEY_NAME.value();
+  if (!name) {
     throw new Error('KMS_KEY_NAME non configuré — voir README section sécurité');
   }
+  return name;
+}
+
+async function encryptToken(plaintext) {
   const [result] = await getKmsClient().encrypt({
-    name: KMS_KEY_NAME,
+    name: kmsKeyName(),
     plaintext: Buffer.from(plaintext).toString('base64'),
   });
   return result.ciphertext.toString('base64');
@@ -89,7 +94,7 @@ async function encryptToken(plaintext) {
  */
 async function decryptToken(ciphertextBase64) {
   const [result] = await getKmsClient().decrypt({
-    name: KMS_KEY_NAME,
+    name: kmsKeyName(),
     ciphertext: Buffer.from(ciphertextBase64, 'base64'),
   });
   return Buffer.from(result.plaintext.toString(), 'base64').toString('utf-8');
