@@ -12,6 +12,7 @@
  *
  * Téléphone d'abord (360 px), zones tactiles de 44 px au moins.
  */
+import Link from "next/link";
 import { useParams } from "next/navigation";
 import { type FormEvent, useEffect, useState } from "react";
 import { useAuth } from "@/components/auth/AuthProvider";
@@ -98,15 +99,21 @@ function MembersList({ members, expected, myUid }: { members: TeamMember[]; expe
       ) : (
         <ul className="mt-2 divide-y divide-border">
           {members.map((m) => (
-            <li key={m.uid} className="flex min-h-14 items-center gap-3 px-4 py-2.5">
-              <Avatar name={m.name} src={m.photoURL} size={40} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">
-                  {m.name}
-                  {m.uid === myUid && <span className="ml-1.5 text-sm font-normal text-muted">(toi)</span>}
+            <li key={m.uid}>
+              {/* Chaque membre ouvre son profil (badges, montagnes partagées). */}
+              <Link
+                href={m.uid === myUid ? "/profile" : `/profile/${m.uid}`}
+                className="flex min-h-14 items-center gap-3 px-4 py-2.5 transition hover:bg-white/5"
+              >
+                <Avatar name={m.name} src={m.photoURL} size={40} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">
+                    {m.name}
+                    {m.uid === myUid && <span className="ml-1.5 text-sm font-normal text-muted">(toi)</span>}
+                  </span>
                 </span>
-              </span>
-              <RoleBadge isOwner={m.isOwner} />
+                <RoleBadge isOwner={m.isOwner} />
+              </Link>
             </li>
           ))}
         </ul>

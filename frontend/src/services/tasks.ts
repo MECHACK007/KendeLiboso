@@ -149,7 +149,8 @@ export interface TeamMember {
 
 /**
  * Le chef puis les collaborateurs, avec leur nom et leur avatar.
- * Les profils users/{uid} sont lisibles par tout utilisateur connecté.
+ * Les profils users/{uid} sont lisibles par les personnes qui partagent une
+ * montagne (firestore.rules, canReadProfile) : toute la cordée en fait partie.
  */
 export async function loadTeam(project: Project): Promise<TeamMember[]> {
   const uids = [project.ownerId, ...(project.members ?? []).filter((u) => u !== project.ownerId)];

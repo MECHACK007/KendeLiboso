@@ -114,6 +114,25 @@ service cloud.firestore {
     }
 
     // ───────────────────────────────────────────────
+    // PROFILS : qui peut lire users/{uid} (page Profil, 22 déc. 2026)
+    // ───────────────────────────────────────────────
+
+    // projectIds est tenu par les Cloud Functions (onProjectCreate pour le
+    // chef, acceptInvite pour les membres) : le client ne peut pas s'ajouter
+    // un projet pour lire le profil d'un inconnu.
+    function myProjectIds() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('projectIds', []);
+    }
+
+    // Soi-même, ou une personne avec qui on partage au moins une montagne.
+    function canReadProfile(userId, profileData) {
+      return isSignedIn() && (
+        request.auth.uid == userId ||
+        profileData.get('projectIds', []).hasAny(myProjectIds())
+      );
+    }
+
+    // ───────────────────────────────────────────────
     // TÂCHES : numéro court, création, modification
     // ───────────────────────────────────────────────
 
@@ -258,8 +277,11 @@ service cloud.firestore {
     // COLLECTION : users
     // ───────────────────────────────────────────────
     match /users/{userId} {
-      // Tout utilisateur connecté peut voir les profils publics (avatars, noms)
-      allow read: if isSignedIn();
+      // Page Profil (22 déc. 2026) : un profil (nom, avatar, GitHub, e-mail,
+      // projets) n'est lisible que par lui-même et par les personnes qui
+      // partagent une montagne avec lui. La fiche publique sans connexion
+      // viendra plus tard, par une Cloud Function qui ne renverra que le public.
+      allow read: if canReadProfile(userId, resource.data);
       // Un utilisateur n'écrit QUE son propre profil, et seulement les champs
       // « personnels ». role, projectIds, github*, email, createdAt… sont
       // gérés par les Cloud Functions : sinon on pourrait s'attribuer un rôle
@@ -282,11 +304,12 @@ service cloud.firestore {
         validProfileExtras(request.resource.data);
       allow delete: if false;
 
-      // Badges : lecture publique, écriture UNIQUEMENT via Cloud Functions
-      // (Admin SDK contourne les règles, donc aucune règle "allow write" ici
-      // signifie : le client ne peut jamais écrire de badges lui-même)
+      // Badges : lisibles comme le profil (soi-même et co-membres), écriture
+      // UNIQUEMENT via Cloud Functions (Admin SDK contourne les règles : le
+      // client ne peut jamais écrire de badges lui-même)
       match /badges/{badgeId} {
-        allow read: if isSignedIn();
+        allow read: if canReadProfile(userId,
+          get(/databases/$(database)/documents/users/$(userId)).data);
         allow write: if false;
       }
     }
