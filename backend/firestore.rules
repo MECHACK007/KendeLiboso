@@ -35,11 +35,27 @@ service cloud.firestore {
 
     // Champs du profil users/{uid} modifiables par l'utilisateur lui-même
     function editableProfileFields() {
-      return ['displayName', 'photoURL', 'notifPrefs', 'cameraPrefs', 'teamName', 'onboardedAt'];
+      return ['displayName', 'photoURL', 'notifPrefs', 'cameraPrefs', 'teamName', 'onboardedAt',
+        'profileCompletedAt'];
     }
 
+    // Nom : 1 à 60 caractères, pas uniquement des espaces
     function validDisplayName(name) {
-      return name is string && name.size() >= 1 && name.size() <= 60;
+      return name is string && name.size() >= 1 && name.size() <= 60 && !name.matches('\\s*');
+    }
+
+    // Avatar : URL https (photo Google/GitHub ou fichier Storage) ou null = initiales.
+    // L'émulateur Storage local (http://127.0.0.1:9199) est aussi accepté.
+    function validPhotoURL(url) {
+      return url == null || (url is string && url.size() <= 2048 && (
+        url.matches('https://.+') || url.matches('http://(127[.]0[.]0[.]1|localhost):9199/.+')));
+    }
+
+    // Écran de profil obligatoire validé : horodatage serveur exact, et un nom
+    // valide présent dans le document au même moment.
+    function validProfileCompletion(data) {
+      return data.profileCompletedAt == request.time &&
+        'displayName' in data && validDisplayName(data.displayName);
     }
 
     // teamName : texte court ; onboardedAt : date posée par le client
@@ -61,12 +77,18 @@ service cloud.firestore {
       allow create: if isSignedIn() && request.auth.uid == userId &&
         request.resource.data.keys().hasOnly(editableProfileFields()) &&
         (!('displayName' in request.resource.data) || validDisplayName(request.resource.data.displayName)) &&
+        (!('photoURL' in request.resource.data) || validPhotoURL(request.resource.data.photoURL)) &&
+        (!('profileCompletedAt' in request.resource.data) || validProfileCompletion(request.resource.data)) &&
         validProfileExtras(request.resource.data);
       allow update: if isSignedIn() && request.auth.uid == userId &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(editableProfileFields()) &&
         // le nom n'est vérifié que s'il change (un nom Google long reste modifiable)
         (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['displayName']) ||
           validDisplayName(request.resource.data.displayName)) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['photoURL']) ||
+          validPhotoURL(request.resource.data.photoURL)) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['profileCompletedAt']) ||
+          validProfileCompletion(request.resource.data)) &&
         validProfileExtras(request.resource.data);
       allow delete: if false;
 

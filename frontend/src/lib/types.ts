@@ -17,7 +17,8 @@ export interface UserProfile {
   uid: string;
   displayName?: string;
   email?: string;
-  photoURL?: string;
+  /** Avatar : photo du fournisseur, photo importée (Storage), ou null = initiales. */
+  photoURL?: string | null;
   projectIds?: string[];
   githubId?: string;
   githubUsername?: string;
@@ -28,6 +29,8 @@ export interface UserProfile {
   teamName?: string;
   /** Posé à la fin de l'onboarding, même sans projet créé. */
   onboardedAt?: Timestamp;
+  /** Posé quand l'écran de profil obligatoire est validé (nom + avatar). */
+  profileCompletedAt?: Timestamp;
 }
 
 // users/{uid}/badges/{id}

@@ -7,13 +7,15 @@ service firebase.storage {
       return request.auth != null;
     }
 
-    // Avatars utilisateurs — chacun gère le sien, max 2MB, images uniquement
+    // Avatars utilisateurs — chacun gère le sien, max 2MB.
+    // PNG, JPEG ou WebP seulement : pas de SVG (peut contenir du script).
+    // Le client recadre en 256 px avant l'envoi (services/profile.ts).
     match /avatars/{userId}/{fileName} {
       allow read: if isSignedIn();
       allow write: if isSignedIn()
         && request.auth.uid == userId
         && request.resource.size < 2 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*');
+        && request.resource.contentType.matches('image/(png|jpeg|webp)');
     }
 
     // Pièces jointes de tâches — tout membre connecté peut lire/écrire,
