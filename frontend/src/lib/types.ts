@@ -181,3 +181,27 @@ export interface Activity {
   message: string;
   createdAt: Timestamp;
 }
+
+/**
+ * projects/{id}/merges/{id} — écrit uniquement par le webhook GitHub quand une
+ * fusion du chef dans la branche suivie (ou un push solo du chef) termine des
+ * tâches. Lu par la fenêtre après fusion de la page Montagne.
+ */
+export interface MergeEvent {
+  id: string;
+  kind: "merge" | "push";
+  prNumber?: number | null;
+  url?: string | null;
+  branch?: string | null;
+  sha?: string | null;
+  githubLogin?: string | null;
+  taskIds: string[];
+  tasks: { id: string; number: number; title: string; assignedTo?: string[] }[];
+  progressBefore: number;
+  progressAfter: number;
+  tasksDone: number;
+  tasksTotal: number;
+  /** Camps franchis par cette fusion (seuils 25 / 50 / 75 / 100). */
+  campsCrossed: { threshold: number; name: string | null }[];
+  createdAt?: Timestamp;
+}

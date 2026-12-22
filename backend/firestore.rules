@@ -300,6 +300,25 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
+      // ── Sous-collection : merges (fenêtre après fusion, 22 déc. 2026) ──
+      // Écrite uniquement par le webhook GitHub quand une fusion du chef dans
+      // la branche suivie (ou un push solo du chef) termine des tâches.
+      match /merges/{mergeId} {
+        allow read: if hasAccess(getProject(projectId));
+        allow write: if false;
+
+        // Marque « vu » : chacun pose la sienne, une fois, et ne lit que la sienne.
+        match /seen/{userId} {
+          allow read: if isSignedIn() && request.auth.uid == userId;
+          allow create: if isSignedIn() && request.auth.uid == userId &&
+            hasAccess(getProject(projectId)) &&
+            exists(/databases/$(database)/documents/projects/$(projectId)/merges/$(mergeId)) &&
+            request.resource.data.keys().hasOnly(['seenAt']) &&
+            request.resource.data.seenAt == request.time;
+          allow update, delete: if false;
+        }
+      }
+
       // ── Sous-collection : invitations (écrite uniquement par Cloud Functions) ──
       // Lien + code de 30 minutes, 5 essais (décision du 22 déc. 2026). Le
       // document ne contient pas le code : son empreinte est dans _inviteSecrets.

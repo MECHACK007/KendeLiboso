@@ -24,6 +24,7 @@ const {
   ignoredMessage,
   trackedBranchOf,
 } = require('../utils/githubRules');
+const { buildMergeEvent, mergeEventId } = require('../utils/mergeEvent');
 
 const app = express();
 
@@ -195,12 +196,25 @@ async function handlePushEvent({ projectId, project, chefGithubId }, payload) {
 
   await batch.commit();
 
+  const completed = [];
   for (const [n, commit] of cited) {
-    await tryAdvanceTaskStatus(projectId, n, outcome.status, {
+    const done = await tryAdvanceTaskStatus(projectId, n, outcome.status, {
       commit,
       doneBy: outcome.status === 'DONE'
         ? { kind: 'push', branch, sha: commit.id.substring(0, 7), url: commit.url, githubLogin: payload.sender?.login || null }
         : null,
+    });
+    if (done) completed.push(done);
+  }
+
+  // Push direct du chef en solo : même fenêtre qu'après une fusion.
+  if (completed.length > 0) {
+    const head = payload.head_commit || commits[commits.length - 1] || {};
+    await recordMergeEvent(projectId, 'push', completed, {
+      branch,
+      sha: head.id ? head.id.substring(0, 7) : null,
+      url: head.url || null,
+      githubLogin: payload.sender?.login || null,
     });
   }
 
@@ -243,8 +257,19 @@ async function handlePullRequestEvent({ projectId, project, chefGithubId }, payl
     ? { kind: 'merge', prNumber: pr.number, url: pr.html_url, branch: pr.base?.ref, githubLogin: pr.merged_by?.login || null }
     : null;
 
+  const completed = [];
   for (const n of numbers) {
-    await tryAdvanceTaskStatus(projectId, n, outcome.status, { commit: null, doneBy });
+    const done = await tryAdvanceTaskStatus(projectId, n, outcome.status, { commit: null, doneBy });
+    if (done) completed.push(done);
+  }
+
+  if (completed.length > 0) {
+    await recordMergeEvent(projectId, 'merge', completed, {
+      prNumber: pr.number,
+      url: pr.html_url,
+      branch: pr.base?.ref,
+      githubLogin: pr.merged_by?.login || null,
+    });
   }
 
   if (outcome.status === 'DONE') {
@@ -330,22 +355,63 @@ async function findTaskByNumber(projectId, n) {
 }
 
 /**
+ * Écrit projects/{id}/merges/{auto} pour la fenêtre après fusion de la page
+ * Montagne : tâches terminées par cet événement, progression avant/après,
+ * camps franchis. Les compteurs sont relus ici (le trigger onTaskWrite
+ * recalcule le projet en parallèle, on ne l'attend pas).
+ */
+async function recordMergeEvent(projectId, kind, completed, source) {
+  const projectRef = db.collection('projects').doc(projectId);
+  const tasks = projectRef.collection('tasks');
+  const [totalSnap, doneSnap, milestonesSnap] = await Promise.all([
+    tasks.count().get(),
+    tasks.where('status', '==', 'DONE').count().get(),
+    projectRef.collection('milestones').get(),
+  ]);
+  const total = totalSnap.data().count;
+  const done = doneSnap.data().count;
+
+  const event = buildMergeEvent({
+    kind,
+    completed,
+    before: { done: Math.max(0, done - completed.length), total },
+    after: { done, total },
+    milestones: milestonesSnap.docs.map((d) => d.data()),
+    source,
+  });
+  if (!event) return;
+
+  // Identifiant stable (une PR fusionnée ne se rouvre pas, un commit est
+  // unique) : si GitHub livre deux fois le même événement, create() échoue
+  // sur le second et la fenêtre n'apparaît qu'une fois.
+  const id = mergeEventId(event) || undefined;
+  const ref = id ? projectRef.collection('merges').doc(id) : projectRef.collection('merges').doc();
+  try {
+    await ref.create({ ...event, createdAt: FieldValue.serverTimestamp() });
+  } catch (err) {
+    if (err?.code !== 6) throw err; // 6 = ALREADY_EXISTS : déjà enregistré
+  }
+}
+
+/**
  * Met à jour le statut d'une tâche si elle existe, sans jamais faire
  * régresser un statut déjà plus avancé (ex: ne repasse pas DONE -> IN_PROGRESS).
+ * Renvoie la tâche (id, numéro, titre, assignés) si elle vient de passer à
+ * Terminée, sinon null.
  */
 const STATUS_ORDER = ['TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE'];
 
 async function tryAdvanceTaskStatus(projectId, taskNumber, newStatus, { commit = null, doneBy = null } = {}) {
-  if (!newStatus) return;
+  if (!newStatus) return null;
   const taskSnap = await findTaskByNumber(projectId, taskNumber);
-  if (!taskSnap) return;
+  if (!taskSnap) return null;
   const taskRef = taskSnap.ref;
 
   const current = taskSnap.data().status || 'TODO';
   const currentIdx = STATUS_ORDER.indexOf(current);
   const newIdx = STATUS_ORDER.indexOf(newStatus);
 
-  if (newIdx <= currentIdx) return; // pas de régression
+  if (newIdx <= currentIdx) return null; // pas de régression
 
   const update = {
     status: newStatus,
@@ -359,6 +425,14 @@ async function tryAdvanceTaskStatus(projectId, taskNumber, newStatus, { commit =
   await taskRef.update(update);
   // Le recalcul de la progression globale du projet est géré par le
   // trigger Firestore onTaskWrite (voir triggers/tasks.js)
+  if (newStatus !== 'DONE') return null;
+  const data = taskSnap.data();
+  return {
+    id: taskSnap.id,
+    number: Number(data.number) || taskNumber,
+    title: data.title || '',
+    assignedTo: data.assignedTo || [],
+  };
 }
 
 module.exports = { app };
