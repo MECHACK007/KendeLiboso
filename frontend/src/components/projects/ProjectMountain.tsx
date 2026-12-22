@@ -55,6 +55,8 @@ export function ProjectMountain() {
   const [mode, setMode] = useState<CameraMode>("orbital");
   const [userReduce, setUserReduce] = useState<boolean | null>(null);
   const [focus, setFocus] = useState<{ camp: number; key: number } | null>(null);
+  // Appareil trop lent même en qualité légère : repli sur le dessin 2D (projet concerné).
+  const [slow3d, setSlow3d] = useState<string | null>(null);
   // Itinéraire : ouvert par défaut sur grand écran, replié sur mobile.
   const [campsOpen, setCampsOpen] = useState<boolean | null>(null);
   const showCamps = campsOpen ?? wide;
@@ -178,6 +180,7 @@ export function ProjectMountain() {
 
   const onFrame = useCallback((v: { x: number; z: number; tx: number; tz: number }) => map.current?.setView(v), []);
   const onUserControl = useCallback(() => setFocus(null), []);
+  const onLowPerformance = useCallback(() => setSlow3d(projectId), [projectId]);
 
   // ── États de chargement ──
   const current = project?.id === projectId ? project : null;
@@ -202,12 +205,13 @@ export function ProjectMountain() {
   const tasksDone =
     lastMerge && tasksTotal === lastMerge.tasksTotal ? Math.max(p.tasksDone ?? 0, lastMerge.tasksDone) : (p.tasksDone ?? 0);
   const remaining = Math.max(0, tasksTotal - tasksDone);
+  const flat = webgl === false || slow3d === projectId;
 
   return (
     <div className="relative isolate flex min-h-[calc(100dvh-7.5rem)] flex-1 overflow-hidden" style={{ background: info.background }}>
       {/* ── Scène ── */}
       <div className="absolute inset-0">
-        {webgl === false ? (
+        {flat ? (
           <div className="flex h-full items-end justify-center">
             <MountainArt theme={theme} seedText={p.name} progress={progress} animate={!reduceMotion} className="h-[70%] w-full max-w-5xl" />
           </div>
@@ -225,6 +229,7 @@ export function ProjectMountain() {
             onCampClick={flyTo}
             onFrame={onFrame}
             onUserControl={onUserControl}
+            onLowPerformance={onLowPerformance}
           />
         ) : null}
       </div>
@@ -319,6 +324,16 @@ export function ProjectMountain() {
             >
               {reduceMotion ? "Mouvement réduit : activé" : "Réduire le mouvement"}
             </button>
+            {slow3d === projectId && webgl && (
+              <button
+                type="button"
+                onClick={() => setSlow3d(null)}
+                title="Cet appareil affichait la 3D trop lentement : la vue 2D l'a remplacée."
+                className="hud px-3 py-1.5 text-xs text-white/75 transition hover:text-white"
+              >
+                Vue 2D (appareil lent) · Réessayer la 3D
+              </button>
+            )}
           </div>
         </div>
 
@@ -379,7 +394,7 @@ export function ProjectMountain() {
           </section>
 
           {/* Mini-carte */}
-          {webgl && (
+          {webgl && !flat && (
             <div className="hud pointer-events-auto hidden flex-col items-center gap-2 p-3 sm:flex">
               <MiniMap ref={map} theme={theme} seedText={p.name} progress={progress} onCampClick={flyTo} />
               <p className="text-[10px] uppercase tracking-[0.2em] text-white/45">Carte holo</p>
