@@ -1,14 +1,9 @@
 import type { Metadata } from "next";
-import { PagePlaceholder } from "@/components/PagePlaceholder";
+import { AccountSettings } from "@/components/settings/AccountSettings";
 
 export const metadata: Metadata = { title: "Paramètres" };
 
+/** CDCF §3.4 · §5.1 — Paramètres du compte : profil, connexion, caméra, déconnexion. */
 export default function Page() {
-  return (
-    <PagePlaceholder
-      title={"Paramètres"}
-      cdcf={"CDCF §3.4 · §5.1"}
-      todo={["Préférences caméra : mode par défaut, réduction de mouvement","Lier / délier GitHub","Déconnexion"]}
-    />
-  );
+  return <AccountSettings />;
 }

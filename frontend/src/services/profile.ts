@@ -122,3 +122,28 @@ export async function completeProfile(
     console.warn("Mise à jour du profil Firebase Auth impossible :", err);
   }
 }
+
+/**
+ * Paramètres du compte : change le nom et l'avatar d'un profil déjà validé.
+ * Même chemin que completeProfile (Firestore d'abord, puis Firebase Auth
+ * sans bloquer), sans toucher à profileCompletedAt.
+ */
+export async function updateMyProfile(
+  user: User,
+  { displayName, photoURL }: { displayName: string; photoURL: string | null },
+) {
+  await setDoc(doc(db, "users", user.uid), { displayName, photoURL }, { merge: true });
+  try {
+    await updateProfile(user, { displayName, photoURL });
+  } catch (err) {
+    console.warn("Mise à jour du profil Firebase Auth impossible :", err);
+  }
+}
+
+/** Fournisseurs de connexion liés au compte Firebase Auth, pour les Paramètres. */
+export type SignInProvider = "password" | "google.com" | "github.com";
+
+export function linkedProviders(user: User): SignInProvider[] {
+  const known: SignInProvider[] = ["password", "google.com", "github.com"];
+  return known.filter((id) => user.providerData.some((p) => p.providerId === id));
+}

@@ -2,9 +2,17 @@
 
 import { FirebaseError } from "firebase/app";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { Avatar } from "@/components/profile/Avatar";
+import {
+  type AvatarChoice,
+  type AvatarUpload,
+  AvatarPicker,
+  initialAvatarChoice,
+  photoForChoice,
+  providerPhotos as photosOf,
+} from "@/components/profile/AvatarPicker";
 import { destinationAfterProfile } from "@/lib/authRedirect";
 import { signOut } from "@/services/auth";
 import {
@@ -21,16 +29,9 @@ import {
 /**
  * Écran de profil obligatoire (parcours du 18 déc. : connexion → profil →
  * rejoindre ou créer une montagne). Nom obligatoire ; avatar au choix :
- * photo Google / GitHub, photo importée, ou initiales.
+ * photo Google / GitHub, photo importée, ou initiales (AvatarPicker, partagé
+ * avec les Paramètres du compte).
  */
-type Choice = "google" | "github" | "upload" | "initials";
-
-type Upload =
-  | { kind: "none" }
-  | { kind: "saved"; url: string } // déjà dans Storage (profil commencé plus tôt)
-  | { kind: "new"; blob: Blob; preview: string }; // à envoyer à la validation
-
-const PROVIDER_LABEL: Record<"google" | "github", string> = { google: "Photo Google", github: "Photo GitHub" };
 
 export function ProfileSetup() {
   const { user } = useAuth(); // garanti par RequireAuth (layout)
@@ -38,23 +39,17 @@ export function ProfileSetup() {
   const redirect = useSearchParams().get("redirect");
   const nameId = useId();
   const hintId = useId();
-  const fileInput = useRef<HTMLInputElement>(null);
 
   const [loaded, setLoaded] = useState(false);
   const [name, setName] = useState("");
-  const [choice, setChoice] = useState<Choice>("initials");
-  const [upload, setUpload] = useState<Upload>({ kind: "none" });
+  const [choice, setChoice] = useState<AvatarChoice>("initials");
+  const [upload, setUpload] = useState<AvatarUpload>({ kind: "none" });
   const [preparing, setPreparing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Photos proposées par les comptes liés (Google, GitHub).
-  const providerPhotos: Partial<Record<"google" | "github", string>> = {};
-  for (const p of user?.providerData ?? []) {
-    if (!p.photoURL) continue;
-    if (p.providerId === "google.com") providerPhotos.google = p.photoURL;
-    if (p.providerId === "github.com") providerPhotos.github = p.photoURL;
-  }
+  const providerPhotos = photosOf(user);
 
   // Pré-remplissage depuis users/{uid} ; profil déjà validé → on passe.
   useEffect(() => {
@@ -70,16 +65,11 @@ export function ProfileSetup() {
         setName(profile?.displayName ?? user.displayName ?? "");
         // photoURL null dans le profil = initiales déjà choisies : on le respecte.
         const saved = profile && "photoURL" in profile ? (profile.photoURL ?? null) : (user.photoURL ?? null);
-        const google = user.providerData.find((p) => p.providerId === "google.com")?.photoURL;
-        const github = user.providerData.find((p) => p.providerId === "github.com")?.photoURL;
-        if (saved && saved === google) setChoice("google");
-        else if (saved && saved === github) setChoice("github");
-        else if (saved) {
-          setUpload({ kind: "saved", url: saved });
-          setChoice("upload");
-        } else if (google) setChoice("google");
-        else if (github) setChoice("github");
-        else setChoice("initials");
+        const photos = photosOf(user);
+        const initial = initialAvatarChoice(saved, photos);
+        setUpload(initial.upload);
+        // Aucune photo enregistrée : on propose d'abord celle du fournisseur.
+        setChoice(!saved && photos.google ? "google" : !saved && photos.github ? "github" : initial.choice);
       })
       .catch(() => {
         // Profil illisible pour l'instant : on part de ce que sait Firebase Auth.
@@ -106,13 +96,7 @@ export function ProfileSetup() {
   const nameTooShort = trimmed.length < DISPLAY_NAME_MIN;
   // Un nom Google pré-rempli peut dépasser la limite (maxLength ne coupe pas une valeur pré-remplie).
   const nameTooLong = trimmed.length > DISPLAY_NAME_MAX;
-  const uploadUrl = upload.kind === "new" ? upload.preview : upload.kind === "saved" ? upload.url : null;
-  const photo =
-    choice === "google" || choice === "github"
-      ? (providerPhotos[choice] ?? null)
-      : choice === "upload"
-        ? uploadUrl
-        : null;
+  const photo = photoForChoice(choice, upload, providerPhotos);
 
   async function onFile(file: File | undefined) {
     if (!file) return;
@@ -126,7 +110,6 @@ export function ProfileSetup() {
       setError(err instanceof AvatarError ? err.message : "Impossible de lire cette photo. Essaie avec une autre.");
     } finally {
       setPreparing(false);
-      if (fileInput.current) fileInput.current.value = ""; // permet de rechoisir le même fichier
     }
   }
 
@@ -164,14 +147,6 @@ export function ProfileSetup() {
       setBusy(false);
     }
   }
-
-  const options: { id: Choice; label: string; src: string | null }[] = [
-    ...(["google", "github"] as const)
-      .filter((p) => providerPhotos[p])
-      .map((p) => ({ id: p as Choice, label: PROVIDER_LABEL[p], src: providerPhotos[p] ?? null })),
-    { id: "upload", label: upload.kind === "none" ? "Importer" : "Ma photo", src: uploadUrl },
-    { id: "initials", label: "Initiales", src: null },
-  ];
 
   const disabled = busy || preparing || !loaded;
 
@@ -230,71 +205,16 @@ export function ProfileSetup() {
           </p>
         </div>
 
-        <fieldset>
-          <legend className="text-sm text-muted">Ton avatar</legend>
-          <div
-            className={`mt-2 grid gap-3 ${options.length > 3 ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"}`}
-          >
-            {options.map((opt) => {
-              const selected = choice === opt.id;
-              return (
-                <label
-                  key={opt.id}
-                  className={`flex min-h-24 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border p-3 text-center text-sm transition has-focus-visible:ring-2 has-focus-visible:ring-cyan ${
-                    selected
-                      ? "border-cyan bg-cyan/10 text-foreground"
-                      : "border-border bg-surface text-muted hover:border-muted"
-                  } ${disabled ? "pointer-events-none opacity-60" : ""}`}
-                >
-                  <input
-                    type="radio"
-                    name="avatar"
-                    value={opt.id}
-                    checked={selected}
-                    disabled={disabled}
-                    onChange={() => setChoice(opt.id)}
-                    // « Importer » sans photo encore choisie : ouvre le sélecteur de fichier.
-                    onClick={() => {
-                      if (opt.id === "upload" && upload.kind === "none") fileInput.current?.click();
-                    }}
-                    className="sr-only"
-                  />
-                  {opt.id === "upload" && !opt.src ? (
-                    <span className="flex h-12 w-12 items-center justify-center rounded-full border border-dashed border-muted">
-                      <UploadIcon />
-                    </span>
-                  ) : (
-                    <Avatar name={trimmed || user.email} src={opt.src} size={48} />
-                  )}
-                  <span>{preparing && opt.id === "upload" ? "Préparation…" : opt.label}</span>
-                </label>
-              );
-            })}
-          </div>
-
-          {choice === "upload" && upload.kind !== "none" && (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => fileInput.current?.click()}
-              className="mt-3 min-h-11 w-full rounded-lg border border-border px-4 text-sm text-muted transition hover:border-muted hover:text-foreground disabled:opacity-50 sm:w-auto"
-            >
-              Changer de photo
-            </button>
-          )}
-          <input
-            ref={fileInput}
-            type="file"
-            accept="image/jpeg,image/png,image/webp,image/*"
-            className="sr-only"
-            tabIndex={-1}
-            aria-hidden
-            onChange={(e) => onFile(e.target.files?.[0])}
-          />
-          <p className="mt-2 text-xs text-muted">
-            Ta photo est recadrée en carré et allégée avant l&apos;envoi.
-          </p>
-        </fieldset>
+        <AvatarPicker
+          name={trimmed || user.email}
+          photos={providerPhotos}
+          choice={choice}
+          upload={upload}
+          preparing={preparing}
+          disabled={disabled}
+          onChoice={setChoice}
+          onFile={onFile}
+        />
 
         {error && (
           <p role="alert" className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-300">
@@ -320,13 +240,5 @@ export function ProfileSetup() {
         </button>
       </p>
     </div>
-  );
-}
-
-function UploadIcon() {
-  return (
-    <svg aria-hidden viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={2}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M12 16V4m0 0-4 4m4-4 4 4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
-    </svg>
   );
 }
