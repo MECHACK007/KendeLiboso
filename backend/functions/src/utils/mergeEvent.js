@@ -11,8 +11,7 @@
  * Fonctions pures, sans Firestore : testables seules (voir test/mergeEvent.test.js).
  */
 
-/** Seuils des camps de base (décision du 22 déc. : les camps sont des seuils). */
-const CAMP_THRESHOLDS = [25, 50, 75, 100];
+const { CAMP_THRESHOLDS, isCampCrossed } = require('./camps');
 
 /** Nombre de tâches listées dans un événement (une fusion en termine 50 au plus). */
 const MAX_TASKS_IN_EVENT = 50;
@@ -25,12 +24,13 @@ function progressPercent(done, total) {
 }
 
 /**
- * Camps franchis entre deux progressions : seuils t avec avant < t <= après.
+ * Camps franchis entre deux progressions : seuils t avec avant < t <= après,
+ * la même règle que le trigger onTaskWrite (utils/camps.js, isCampCrossed).
  * Le nom vient du jalon du projet au même seuil, s'il existe.
  */
 function crossedCamps(before, after, milestones = []) {
   return CAMP_THRESHOLDS
-    .filter((t) => before < t && t <= after)
+    .filter((t) => !isCampCrossed(before, t) && isCampCrossed(after, t))
     .map((threshold) => {
       const m = milestones.find((x) => Number(x.threshold) === threshold);
       return { threshold, name: m?.name ? String(m.name).slice(0, 80) : null };

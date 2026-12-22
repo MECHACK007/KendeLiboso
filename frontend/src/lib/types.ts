@@ -116,13 +116,23 @@ export interface Invitation {
   acceptedBy?: string;
 }
 
-// projects/{id}/milestones/{id} — « Camps de Base »
+/**
+ * projects/{id}/milestones/{id} — « Camps de Base ».
+ * Décision du 22 déc. 2026 : un camp est franchi quand la progression du
+ * projet atteint son seuil. status et completedAt sont écrits par le trigger
+ * onTaskWrite ; le chef modifie le nom, la description et l'ordre des camps
+ * pas encore franchis (écran Camps de base).
+ */
 export interface Milestone {
   id: string;
   name: string;
+  description?: string | null;
   threshold: number; // 25 | 50 | 75 | 100
+  order?: number;
   status: MilestoneStatus;
   completedAt?: Timestamp;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
 }
 
 // projects/{id}/tasks/task_{number}

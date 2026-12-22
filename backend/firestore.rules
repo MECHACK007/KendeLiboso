@@ -159,6 +159,53 @@ service cloud.firestore {
     }
 
     // ───────────────────────────────────────────────
+    // CAMPS DE BASE (milestones)
+    // ───────────────────────────────────────────────
+
+    function campThresholds() {
+      return [25, 50, 75, 100];
+    }
+
+    // Nom : 1 à 40 caractères, pas uniquement des espaces (CAMP_NAME_MAX côté front)
+    function validCampName(n) {
+      return n is string && n.size() >= 1 && n.size() <= 40 && !n.matches('\\s*');
+    }
+
+    // Description : facultative, 280 caractères au plus (CAMP_DESCRIPTION_MAX)
+    function validCampDescription(d) {
+      return d == null || (d is string && d.size() <= 280);
+    }
+
+    // Création (à la naissance de la montagne, ou camp manquant recréé par le
+    // chef) : un seuil prévu, à atteindre.
+    function validNewMilestone(data) {
+      return data.keys().hasOnly(['name', 'description', 'threshold', 'order', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasAll(['name', 'threshold', 'status']) &&
+        validCampName(data.name) &&
+        validCampDescription(data.get('description', null)) &&
+        data.threshold in campThresholds() &&
+        data.status == 'PENDING' &&
+        (!('order' in data) || data.order is int);
+    }
+
+    // Modification par le chef : nom, description, ordre. Le seuil ne change
+    // que pour échanger deux camps encore à atteindre (avant ET après au-dessus
+    // de la progression actuelle) : un camp franchi reste à sa place.
+    function validMilestoneUpdate(p) {
+      let d = request.resource.data;
+      let before = resource.data;
+      let progress = p.get('progress', 0);
+      let changed = d.diff(before).affectedKeys();
+      return changed.hasOnly(['name', 'description', 'threshold', 'order', 'updatedAt']) &&
+        (!changed.hasAny(['name']) || validCampName(d.name)) &&
+        (!changed.hasAny(['description']) || validCampDescription(d.get('description', null))) &&
+        (!changed.hasAny(['order']) || d.order is int) &&
+        (!changed.hasAny(['updatedAt']) || d.updatedAt == request.time) &&
+        (!changed.hasAny(['threshold']) ||
+          (d.threshold in campThresholds() && before.threshold > progress && d.threshold > progress));
+    }
+
+    // ───────────────────────────────────────────────
     // COLLECTION : users
     // ───────────────────────────────────────────────
     match /users/{userId} {
@@ -235,9 +282,18 @@ service cloud.firestore {
       allow delete: if isOwner(resource.data);
 
       // ── Sous-collection : milestones (jalons / camps de base) ──
+      // Décision du 22 déc. 2026 : un camp est franchi quand la progression
+      // atteint son seuil (25 / 50 / 75 / 100 %). status et completedAt sont
+      // écrits uniquement par le trigger onTaskWrite.
+      // Le chef seul modifie un camp : nom, description, et l'ordre des camps
+      // pas encore franchis (échange de seuils entre deux camps à atteindre).
       match /milestones/{milestoneId} {
         allow read: if hasAccess(getProject(projectId));
-        allow write: if isOwner(getProject(projectId));
+        allow create: if isOwner(getProject(projectId)) &&
+          validNewMilestone(request.resource.data);
+        allow update: if isOwner(getProject(projectId)) &&
+          validMilestoneUpdate(getProject(projectId));
+        allow delete: if false;
       }
 
       // ── Sous-collection : counters (numéros courts des tâches) ──
