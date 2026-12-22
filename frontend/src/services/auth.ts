@@ -10,6 +10,7 @@ import {
   createUserWithEmailAndPassword,
   getAdditionalUserInfo,
   linkWithPopup,
+  reauthenticateWithPopup,
   type UserCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -60,6 +61,19 @@ export async function signInWithGithub() {
 export async function linkGithubToCurrentUser(): Promise<{ tokenStored: boolean }> {
   if (!auth.currentUser) throw new Error("Aucun utilisateur connecté");
   const result = await linkWithPopup(auth.currentUser, githubProvider);
+  return { tokenStored: await storeGithubToken(result) };
+}
+
+/**
+ * Écran GitHub : enregistre un token GitHub neuf (premier lien, token
+ * expiré ou révoqué). Si GitHub est déjà lié au compte, on repasse par la
+ * fenêtre GitHub sans le lier une seconde fois.
+ */
+export async function reconnectGithub(): Promise<{ tokenStored: boolean }> {
+  const user = auth.currentUser;
+  if (!user) throw new Error("Aucun utilisateur connecté");
+  const linked = user.providerData.some((p) => p.providerId === "github.com");
+  const result = linked ? await reauthenticateWithPopup(user, githubProvider) : await linkWithPopup(user, githubProvider);
   return { tokenStored: await storeGithubToken(result) };
 }
 

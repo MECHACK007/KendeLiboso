@@ -216,8 +216,13 @@ service cloud.firestore {
     // ───────────────────────────────────────────────
     match /projects/{projectId} {
       allow read: if hasAccess(resource.data);
-      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
-      allow update: if isOwner(resource.data);
+      // githubRepo (dépôt lié, branche suivie, webhook) n'est écrit que par
+      // les Cloud Functions de l'écran GitHub : le webhook s'y fie pour
+      // décider quelle fusion fait monter la montagne.
+      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid &&
+        !('githubRepo' in request.resource.data);
+      allow update: if isOwner(resource.data) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['githubRepo']);
       allow delete: if isOwner(resource.data);
 
       // ── Sous-collection : milestones (jalons / camps de base) ──

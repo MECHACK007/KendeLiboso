@@ -60,13 +60,33 @@ export interface Project {
   timelapseUrl?: string | null;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
-  githubRepo?: {
-    owner: string;
-    name: string;
-    webhookId?: string;
-    defaultBranch: string;
-    taskRefPattern: string; // ex: "#task-"
-  };
+  /** Dépôt lié, écrit uniquement par les Cloud Functions de l'écran GitHub. */
+  githubRepo?: GithubRepoLink;
+}
+
+/**
+ * projects/{id}.githubRepo — dépôt lié et branche suivie.
+ * Règle du 22 déc. 2026 : seule une fusion dans trackedBranch faite par le
+ * chef termine une tâche ; en solo, un push direct du chef sur trackedBranch.
+ */
+export interface GithubRepoLink {
+  /** Identifiant numérique GitHub du dépôt (stable si le dépôt est renommé). */
+  repoId?: number;
+  owner: string;
+  name: string;
+  fullName?: string;
+  private?: boolean;
+  webhookId?: number | string;
+  /** Branche suivie, develop par défaut. */
+  trackedBranch?: string;
+  /** Protection de la branche suivie, lue sur GitHub à la liaison. */
+  trackedBranchProtected?: boolean;
+  repoDefaultBranch?: string;
+  /** Ancien champ (liaisons faites avant l'écran GitHub). */
+  defaultBranch?: string;
+  taskRefPattern: string; // ex: "#task-"
+  linkedBy?: string;
+  linkedAt?: Timestamp;
 }
 
 // projects/{id}/milestones/{id} — « Camps de Base »
@@ -95,6 +115,16 @@ export interface Task {
   updatedAt?: Timestamp;
   /** Dernier commit GitHub qui a fait avancer la tâche (écrit par le webhook). */
   lastGithubSync?: { sha: string; url: string } | null;
+  /** Ce qui a rendu la tâche Terminée : fusion d'une PR par le chef, ou push solo. */
+  doneBy?: {
+    kind: "merge" | "push";
+    branch?: string;
+    prNumber?: number;
+    sha?: string;
+    url?: string;
+    githubLogin?: string | null;
+  } | null;
+  doneAt?: Timestamp;
 }
 
 // projects/{id}/counters/tasks — compteur des numéros courts (#task-N)

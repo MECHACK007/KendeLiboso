@@ -19,7 +19,9 @@ kendeliboso-backend/
         ├── admin.js             # Init Firebase Admin SDK (singleton)
         ├── utils/
         │   ├── security.js      # Vérif HMAC, contrôle de rôles, sanitisation
-        │   └── rateLimit.js      # Limitation de débit anti-abus
+        │   ├── rateLimit.js      # Limitation de débit anti-abus
+        │   ├── github.js         # Appels API GitHub avec le token du chef
+        │   └── githubRules.js    # Règle de fusion du 22 déc. 2026 (fonctions pures, testées)
         ├── triggers/
         │   ├── tasks.js          # Recalcule progression + jalons + cérémonie sommet
         │   └── auth.js           # Création/suppression de profil utilisateur
@@ -28,7 +30,8 @@ kendeliboso-backend/
             ├── sendInvite.js          # Envoi d'invitation par email
             ├── acceptInvite.js        # Acceptation d'une invitation
             ├── linkGithubAccount.js   # Liaison + chiffrement token GitHub
-            └── createGithubWebhook.js # Création auto du webhook sur le repo
+            ├── githubRepos.js         # Listes des dépôts et branches (écran GitHub)
+            └── createGithubWebhook.js # Liaison dépôt + branche suivie, webhook, changement de branche
 ```
 
 ---
@@ -166,10 +169,28 @@ await linkGithub({
   githubAvatarUrl: user.photoURL,
 });
 
-// Créer le webhook sur le repo choisi
+// Écran GitHub (chef du projet uniquement)
+const listRepos = httpsCallable(functions, 'listGithubRepos');        // { projectId }
+const listBranches = httpsCallable(functions, 'listGithubBranches');  // { projectId, owner, repo }
 const createWebhook = httpsCallable(functions, 'createGithubWebhook');
-await createWebhook({ projectId: 'proj_abc', owner: 'MET-Tech', repo: 'kendeliboso-site' });
+await createWebhook({ projectId: 'proj_abc', owner: 'MET-Tech', repo: 'kendeliboso-site', branch: 'develop' });
+const updateBranch = httpsCallable(functions, 'updateGithubBranch');  // { projectId, branch }
 ```
+
+### Règle de progression GitHub (décisions du 22 déc. 2026)
+
+| Événement GitHub qui cite `#task-N` | Effet |
+|---|---|
+| Push sur une branche de travail | En cours |
+| PR ouverte (hors brouillon) | En revue |
+| PR fusionnée dans la branche suivie (`develop` par défaut) **par le chef** | Terminée, la montagne monte |
+| Projet solo : push direct du chef sur la branche suivie | Terminée |
+| Fusion par un collaborateur, ou dans une autre branche | Rien (une ligne d'activité l'explique) |
+
+Le chef est reconnu par `users/{ownerId}.githubId`, posé par `linkGithubAccount`.
+À la fusion, les tâches visées sont celles citées dans le titre ou la description
+de la PR, et celles citées par les commits déjà reçus sur sa branche.
+Tests : `cd functions && npm test` (Node 22, aucune dépendance).
 
 ---
 

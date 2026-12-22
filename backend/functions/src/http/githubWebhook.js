@@ -8,14 +8,22 @@
  *   2. La validation stricte du schéma du payload
  *   3. Le rate limiting par dépôt
  *
- * Flux : GitHub Push Event -> vérifie signature -> extrait commits ->
- * écrit dans Firestore -> déclenche updateTaskFromCommit (trigger séparé)
+ * Flux : événement GitHub -> vérifie signature -> retrouve le projet lié ->
+ * applique les règles de utils/githubRules.js -> écrit dans Firestore ->
+ * le trigger onTaskWrite recalcule la montagne.
  */
 const functions = require('firebase-functions');
 const express = require('express');
 const { db, FieldValue } = require('../admin');
 const { verifyGithubSignature, sanitizeText } = require('../utils/security');
 const { checkRateLimit } = require('../utils/rateLimit');
+const {
+  branchOfPush,
+  pushOutcome,
+  pullRequestOutcome,
+  ignoredMessage,
+  trackedBranchOf,
+} = require('../utils/githubRules');
 
 const app = express();
 
@@ -51,30 +59,40 @@ app.post('/', async (req, res) => {
     }
 
     // 2. Rate limiting par dépôt (protège contre un repo compromis qui spam)
-    const allowed = await checkRateLimit(`github_webhook_${repoFullName}`, 60);
+    // (« / » est interdit dans un identifiant de document Firestore)
+    const allowed = await checkRateLimit(`github_webhook_${repoFullName.replace(/\//g, '__')}`, 60);
     if (!allowed) {
       return res.status(429).send('Trop de requêtes pour ce dépôt');
     }
 
-    // 3. Résolution du projet KendeLiboso lié à ce dépôt GitHub
-    const projectsSnap = await db.collection('projects')
-      .where('githubRepo.fullName', '==', repoFullName)
-      .limit(1)
-      .get();
-
-    if (projectsSnap.empty) {
+    // 3. Résolution du projet KendeLiboso lié à ce dépôt GitHub : par
+    //    l'identifiant numérique du dépôt (stable si le dépôt est renommé),
+    //    sinon par son nom complet (liaisons faites avant l'écran GitHub).
+    const projectDoc = await findLinkedProject(payload.repository);
+    if (!projectDoc) {
       // Dépôt non lié à un projet — on ignore silencieusement (pas une erreur)
       return res.status(200).send('Repo non lié, événement ignoré');
     }
 
-    const projectDoc = projectsSnap.docs[0];
     const projectId = projectDoc.id;
+    const project = projectDoc.data();
+
+    // Seul le webhook créé par l'écran GitHub compte : un autre webhook du
+    // même dépôt (même signé avec le même secret) est ignoré.
+    const hookId = req.headers['x-github-hook-id'];
+    if (project.githubRepo?.webhookId && hookId && String(hookId) !== String(project.githubRepo.webhookId)) {
+      return res.status(200).send('Webhook non reconnu, événement ignoré');
+    }
+
+    // Compte GitHub du chef : lui seul fait monter la montagne.
+    const chefGithubId = await chefGithubIdOf(project);
+    const ctx = { projectId, project, chefGithubId };
 
     // 4. Traitement selon le type d'événement
     if (event === 'push') {
-      await handlePushEvent(projectId, payload);
+      await handlePushEvent(ctx, payload);
     } else if (event === 'pull_request') {
-      await handlePullRequestEvent(projectId, payload);
+      await handlePullRequestEvent(ctx, payload);
     } else if (event === 'release') {
       await handleReleaseEvent(projectId, payload);
     }
@@ -88,14 +106,54 @@ app.post('/', async (req, res) => {
   }
 });
 
+/** Projet lié au dépôt de l'événement, ou null. */
+async function findLinkedProject(repository) {
+  const projects = db.collection('projects');
+  if (repository?.id) {
+    const byId = await projects.where('githubRepo.repoId', '==', repository.id).limit(1).get();
+    if (!byId.empty) return byId.docs[0];
+  }
+  if (repository?.full_name) {
+    const byName = await projects.where('githubRepo.fullName', '==', repository.full_name).limit(1).get();
+    // Un projet lié par identifiant à un AUTRE dépôt portant ce nom ne compte pas.
+    const doc = byName.docs[0];
+    if (doc && !(doc.data().githubRepo?.repoId && doc.data().githubRepo.repoId !== repository.id)) return doc;
+  }
+  return null;
+}
+
+/** Identifiant GitHub du chef (users/{ownerId}.githubId, posé par linkGithubAccount), ou null. */
+async function chefGithubIdOf(project) {
+  if (!project.ownerId) return null;
+  const snap = await db.collection('users').doc(project.ownerId).get();
+  return snap.exists ? (snap.data().githubId || null) : null;
+}
+
+/** Entrée d'activité quand GitHub a parlé mais que la montagne ne monte pas. */
+async function logIgnored(projectId, reason, details) {
+  const message = ignoredMessage(reason, details);
+  if (!message) return;
+  await db.collection('projects').doc(projectId).collection('activity').add({
+    type: 'github_ignored',
+    message,
+    reason,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+}
+
 /**
- * Traite un événement push : extrait les commits, les enregistre,
- * et lie chaque commit aux tâches citées par leur numéro court (#task-12).
+ * Traite un événement push : enregistre les commits, puis fait avancer les
+ * tâches citées (#task-12). Branche de travail : En cours. Branche suivie
+ * d'un projet solo, poussée par le chef : Terminée.
  */
-async function handlePushEvent(projectId, payload) {
+async function handlePushEvent({ projectId, project, chefGithubId }, payload) {
+  const branch = branchOfPush(payload);
+  if (!branch) return; // tag ou branche supprimée
+
   const commits = payload.commits || [];
-  const branch = (payload.ref || '').replace('refs/heads/', '');
+  const outcome = pushOutcome({ project, chefGithubId, payload });
   const batch = db.batch();
+  const cited = new Map(); // numéro -> dernier commit qui le cite
 
   for (const commit of commits) {
     const message = sanitizeText(commit.message, 500);
@@ -114,7 +172,8 @@ async function handlePushEvent(projectId, payload) {
       url: commit.url,
       branch,
       // Identifiants des tâches citées (task_12 pour #task-12) : l'écran de
-      // détail d'une tâche liste ses commits avec array-contains.
+      // détail d'une tâche liste ses commits avec array-contains, et la
+      // fusion d'une PR retrouve les tâches citées sur sa branche.
       linkedTaskRef: taskRefs[0] || null,
       linkedTaskRefs: taskRefs,
       createdAt: FieldValue.serverTimestamp(),
@@ -131,32 +190,92 @@ async function handlePushEvent(projectId, payload) {
       createdAt: FieldValue.serverTimestamp(),
     });
 
-    // Chaque tâche citée avance (TODO -> IN_PROGRESS)
-    for (const n of taskNumbers) {
-      await tryAdvanceTaskStatus(projectId, n, 'IN_PROGRESS', commit);
-    }
+    for (const n of taskNumbers) cited.set(n, commit);
   }
 
   await batch.commit();
+
+  for (const [n, commit] of cited) {
+    await tryAdvanceTaskStatus(projectId, n, outcome.status, {
+      commit,
+      doneBy: outcome.status === 'DONE'
+        ? { kind: 'push', branch, sha: commit.id.substring(0, 7), url: commit.url, githubLogin: payload.sender?.login || null }
+        : null,
+    });
+  }
+
+  if (cited.size > 0 && outcome.ignored) {
+    await logIgnored(projectId, outcome.ignored, { who: payload.sender?.login, branch });
+  }
 }
 
 /**
- * Traite l'ouverture/fermeture d'une Pull Request.
+ * Traite l'ouverture et la fermeture d'une Pull Request.
+ * Tâches visées : celles citées dans le titre ou la description, et à la
+ * fusion, aussi celles citées par les commits déjà reçus sur sa branche.
  */
-async function handlePullRequestEvent(projectId, payload) {
-  const action = payload.action; // opened, closed, merged...
+async function handlePullRequestEvent({ projectId, project, chefGithubId }, payload) {
   const pr = payload.pull_request;
-  const taskNumbers = extractTaskNumbers(`${pr.title || ''} ${pr.body || ''}`);
+  if (!pr) return;
 
-  for (const n of taskNumbers) {
-    if (action === 'opened' || action === 'ready_for_review') {
-      await tryAdvanceTaskStatus(projectId, n, 'IN_REVIEW', null);
-    } else if (action === 'closed' && pr.merged) {
-      // TODO (écran GitHub) : ne compter que la fusion dans la branche suivie,
-      // faite par le chef (décision du 22 déc. 2026, point 1).
-      await tryAdvanceTaskStatus(projectId, n, 'DONE', null);
+  const outcome = pullRequestOutcome({ project, chefGithubId, payload });
+  const numbers = new Set(extractTaskNumbers(`${pr.title || ''} ${pr.body || ''}`));
+
+  if (payload.action === 'closed' && pr.merged) {
+    const sameRepo = !pr.head?.repo?.id || pr.head.repo.id === payload.repository?.id;
+    if (sameRepo && pr.head?.ref) {
+      for (const n of await taskNumbersOnBranch(projectId, pr.head.ref)) numbers.add(n);
     }
   }
+
+  if (numbers.size === 0) return;
+
+  if (outcome.ignored) {
+    await logIgnored(projectId, outcome.ignored, {
+      who: pr.merged_by?.login,
+      branch: trackedBranchOf(project),
+      prNumber: pr.number,
+    });
+  }
+  if (!outcome.status) return;
+
+  const doneBy = outcome.status === 'DONE'
+    ? { kind: 'merge', prNumber: pr.number, url: pr.html_url, branch: pr.base?.ref, githubLogin: pr.merged_by?.login || null }
+    : null;
+
+  for (const n of numbers) {
+    await tryAdvanceTaskStatus(projectId, n, outcome.status, { commit: null, doneBy });
+  }
+
+  if (outcome.status === 'DONE') {
+    await db.collection('projects').doc(projectId).collection('activity').add({
+      type: 'merge',
+      message: `PR #${pr.number} fusionnée dans ${pr.base?.ref} par le chef : ${numbers.size} tâche${numbers.size > 1 ? 's' : ''} terminée${numbers.size > 1 ? 's' : ''}`,
+      url: pr.html_url,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  }
+}
+
+/** Plafond de tâches qu'une seule fusion peut terminer. */
+const MAX_TASKS_PER_MERGE = 50;
+
+/** Numéros des tâches citées par les commits reçus sur une branche. */
+async function taskNumbersOnBranch(projectId, branch) {
+  const snap = await db.collection('projects').doc(projectId)
+    .collection('commits')
+    .where('branch', '==', branch)
+    .limit(200)
+    .get();
+  const numbers = new Set();
+  for (const d of snap.docs) {
+    for (const ref of d.data().linkedTaskRefs || []) {
+      const n = parseInt(String(ref).replace('task_', ''), 10);
+      if (n >= 1) numbers.add(n);
+      if (numbers.size >= MAX_TASKS_PER_MERGE) return [...numbers];
+    }
+  }
+  return [...numbers];
 }
 
 /**
@@ -216,7 +335,8 @@ async function findTaskByNumber(projectId, n) {
  */
 const STATUS_ORDER = ['TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE'];
 
-async function tryAdvanceTaskStatus(projectId, taskNumber, newStatus, commit) {
+async function tryAdvanceTaskStatus(projectId, taskNumber, newStatus, { commit = null, doneBy = null } = {}) {
+  if (!newStatus) return;
   const taskSnap = await findTaskByNumber(projectId, taskNumber);
   if (!taskSnap) return;
   const taskRef = taskSnap.ref;
@@ -227,13 +347,18 @@ async function tryAdvanceTaskStatus(projectId, taskNumber, newStatus, commit) {
 
   if (newIdx <= currentIdx) return; // pas de régression
 
-  await taskRef.update({
+  const update = {
     status: newStatus,
     updatedAt: FieldValue.serverTimestamp(),
-    lastGithubSync: commit ? { sha: commit.id.substring(0, 7), url: commit.url } : null,
-  });
+  };
+  if (commit) update.lastGithubSync = { sha: commit.id.substring(0, 7), url: commit.url };
+  if (newStatus === 'DONE') {
+    update.doneBy = doneBy;
+    update.doneAt = FieldValue.serverTimestamp();
+  }
+  await taskRef.update(update);
   // Le recalcul de la progression globale du projet est géré par le
-  // trigger Firestore onTaskStatusChanged (voir triggers/tasks.js)
+  // trigger Firestore onTaskWrite (voir triggers/tasks.js)
 }
 
 module.exports = { app };

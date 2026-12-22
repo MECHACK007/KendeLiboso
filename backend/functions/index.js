@@ -15,7 +15,8 @@ const { app: githubWebhookApp } = require('./src/http/githubWebhook');
 const { sendInvite } = require('./src/http/sendInvite');
 const { acceptInvite } = require('./src/http/acceptInvite');
 const { linkGithubAccount } = require('./src/http/linkGithubAccount');
-const { createGithubWebhook } = require('./src/http/createGithubWebhook');
+const { createGithubWebhook, updateGithubBranch } = require('./src/http/createGithubWebhook');
+const { listGithubRepos, listGithubBranches } = require('./src/http/githubRepos');
 
 // Triggers
 exports.onTaskWrite = onTaskWrite;
@@ -34,3 +35,6 @@ exports.sendInvite = sendInvite;
 exports.acceptInvite = acceptInvite;
 exports.linkGithubAccount = linkGithubAccount;
 exports.createGithubWebhook = createGithubWebhook;
+exports.updateGithubBranch = updateGithubBranch;
+exports.listGithubRepos = listGithubRepos;
+exports.listGithubBranches = listGithubBranches;
