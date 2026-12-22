@@ -12,8 +12,8 @@ const { onProjectCreate, onProjectDelete } = require('./src/triggers/projects');
 
 // ── Fonctions HTTP / Callable ──
 const { app: githubWebhookApp } = require('./src/http/githubWebhook');
-const { sendInvite } = require('./src/http/sendInvite');
-const { acceptInvite } = require('./src/http/acceptInvite');
+const { sendInvite, resendInvite, cancelInvite } = require('./src/http/sendInvite');
+const { acceptInvite, getInvitePreview, requestInviteCode } = require('./src/http/acceptInvite');
 const { linkGithubAccount } = require('./src/http/linkGithubAccount');
 const { createGithubWebhook, updateGithubBranch } = require('./src/http/createGithubWebhook');
 const { listGithubRepos, listGithubBranches } = require('./src/http/githubRepos');
@@ -32,6 +32,10 @@ exports.githubWebhook = functions
 
 // Fonctions callable (authentification Firebase obligatoire)
 exports.sendInvite = sendInvite;
+exports.resendInvite = resendInvite;
+exports.cancelInvite = cancelInvite;
+exports.getInvitePreview = getInvitePreview;
+exports.requestInviteCode = requestInviteCode;
 exports.acceptInvite = acceptInvite;
 exports.linkGithubAccount = linkGithubAccount;
 exports.createGithubWebhook = createGithubWebhook;

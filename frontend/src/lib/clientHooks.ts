@@ -52,3 +52,37 @@ export function toInputDate(d: Date) {
 export function formatShort(d: Date) {
   return new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "short" }).format(d);
 }
+
+/* Horloge partagée : une seule minuterie pour tous les composants abonnés. */
+let nowValue = 0;
+const nowListeners = new Set<() => void>();
+let nowTimer: ReturnType<typeof setInterval> | null = null;
+
+function subscribeNow(onChange: () => void) {
+  nowListeners.add(onChange);
+  if (!nowTimer) {
+    nowTimer = setInterval(() => {
+      nowValue = Date.now();
+      nowListeners.forEach((l) => l());
+    }, 15_000);
+  }
+  return () => {
+    nowListeners.delete(onChange);
+    if (nowListeners.size === 0 && nowTimer) {
+      clearInterval(nowTimer);
+      nowTimer = null;
+    }
+  };
+}
+
+/** Heure actuelle (ms), rafraîchie toutes les 15 s ; 0 pendant le rendu serveur. */
+export function useNow(): number {
+  return useSyncExternalStore(
+    subscribeNow,
+    () => {
+      if (nowValue === 0) nowValue = Date.now();
+      return nowValue;
+    },
+    () => 0,
+  );
+}

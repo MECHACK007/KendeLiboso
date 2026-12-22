@@ -21,14 +21,16 @@ kendeliboso-backend/
         │   ├── security.js      # Vérif HMAC, contrôle de rôles, sanitisation
         │   ├── rateLimit.js      # Limitation de débit anti-abus
         │   ├── github.js         # Appels API GitHub avec le token du chef
-        │   └── githubRules.js    # Règle de fusion du 22 déc. 2026 (fonctions pures, testées)
+        │   ├── githubRules.js    # Règle de fusion du 22 déc. 2026 (fonctions pures, testées)
+        │   ├── inviteCode.js     # Code d'invitation : 30 min, 5 essais (fonctions pures, testées)
+        │   └── invites.js        # Stockage des invitations, code haché, e-mail
         ├── triggers/
         │   ├── tasks.js          # Recalcule progression + jalons + cérémonie sommet
         │   └── auth.js           # Création/suppression de profil utilisateur
         └── http/
             ├── githubWebhook.js       # Webhook GitHub (signature vérifiée)
-            ├── sendInvite.js          # Envoi d'invitation par email
-            ├── acceptInvite.js        # Acceptation d'une invitation
+            ├── sendInvite.js          # Chef : inviter, renvoyer un code, annuler
+            ├── acceptInvite.js        # Invité : aperçu, nouveau code, rejoindre avec le code
             ├── linkGithubAccount.js   # Liaison + chiffrement token GitHub
             ├── githubRepos.js         # Listes des dépôts et branches (écran GitHub)
             └── createGithubWebhook.js # Liaison dépôt + branche suivie, webhook, changement de branche
@@ -151,14 +153,12 @@ firebase deploy --only functions:githubWebhook
 import { httpsCallable } from 'firebase/functions';
 import { functions } from './services/firebase';
 
-// Envoyer une invitation
+// Invitations (lien + code de 30 minutes, 5 essais — voir plus bas)
 const sendInvite = httpsCallable(functions, 'sendInvite');
-await sendInvite({
-  projectId: 'proj_abc',
-  email: 'jean@example.com',
-  role: 'collaborator',
-  message: 'Rejoins notre équipe !',
-});
+await sendInvite({ projectId: 'proj_abc', email: 'jean@example.com', message: 'Rejoins notre équipe !' });
+// Chef : resendInvite / cancelInvite { projectId, inviteId }
+// Invité : getInvitePreview / requestInviteCode { projectId, inviteId },
+//          acceptInvite { projectId, inviteId, code }
 
 // Lier le compte GitHub (juste après signInWithPopup)
 const linkGithub = httpsCallable(functions, 'linkGithubAccount');
@@ -193,6 +193,21 @@ de la PR, et celles citées par les commits déjà reçus sur sa branche.
 Tests : `cd functions && npm test` (Node 22, aucune dépendance).
 
 ---
+
+### Invitations (décisions du 22 déc. 2026)
+
+- Rejoindre = le lien de l'e-mail (`/invite/{projectId}/{inviteId}`) **et** le code
+  à 6 caractères du même e-mail, valable **30 minutes**, **5 essais**. Après 5 essais
+  faux, le code est bloqué : le chef renvoie un code, ou l'invité en redemande un
+  depuis la page du lien (envoyé à l'adresse invitée uniquement, 1 par minute,
+  8 codes au plus par invitation). Le lien reste valable 7 jours, prolongé à chaque code.
+- Seule l'empreinte du code (SHA-256 salé) est stockée, dans `_inviteSecrets`,
+  illisible par tout client, chef compris.
+- L'adresse du compte connecté doit être celle de l'invitation, comparée sans
+  tenir compte des majuscules. Un compte sans adresse e-mail ne peut pas rejoindre.
+- Rôles : chef et collaborateur. L'observateur est reporté (sendInvite le refuse).
+- Les invitations d'avant ce changement (sans code) s'affichent comme expirées :
+  le chef les renvoie depuis l'écran Équipe.
 
 ## 3. Récapitulatif des mesures de sécurité implémentées
 

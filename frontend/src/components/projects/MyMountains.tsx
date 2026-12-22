@@ -455,7 +455,7 @@ function EmptyState({ reduceMotion }: { reduceMotion: boolean }) {
         <div className="mt-6 flex justify-center">
           <NewMountainButton />
         </div>
-        <p className="mt-4 text-xs text-muted">Invité dans une équipe ? Ouvre le lien reçu par e-mail pour la rejoindre.</p>
+        <p className="mt-4 text-xs text-muted">Invité dans une équipe ? Ouvre le lien reçu par e-mail, puis saisis le code qui l&apos;accompagne.</p>
       </div>
     </div>
   );

@@ -212,6 +212,15 @@ service cloud.firestore {
     }
 
     // ───────────────────────────────────────────────
+    // COLLECTION : _inviteSecrets (empreinte du code d'invitation, essais)
+    // Jamais accessible côté client, pas même au chef : seules les Cloud
+    // Functions lisent le code (haché) et comptent les 5 essais.
+    // ───────────────────────────────────────────────
+    match /_inviteSecrets/{key} {
+      allow read, write: if false;
+    }
+
+    // ───────────────────────────────────────────────
     // COLLECTION : projects
     // ───────────────────────────────────────────────
     match /projects/{projectId} {
@@ -292,9 +301,11 @@ service cloud.firestore {
       }
 
       // ── Sous-collection : invitations (écrite uniquement par Cloud Functions) ──
-      match /invitations/{token} {
-        // Lecture restreinte à l'admin (liste des invités) — l'acceptation
-        // passe par la Cloud Function acceptInvite, pas une lecture directe
+      // Lien + code de 30 minutes, 5 essais (décision du 22 déc. 2026). Le
+      // document ne contient pas le code : son empreinte est dans _inviteSecrets.
+      match /invitations/{inviteId} {
+        // Lecture restreinte au chef (écran Équipe) — la personne invitée passe
+        // par getInvitePreview et acceptInvite, pas par une lecture directe
         allow read: if isOwner(getProject(projectId));
         allow write: if false;
       }

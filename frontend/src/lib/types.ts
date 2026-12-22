@@ -89,6 +89,33 @@ export interface GithubRepoLink {
   linkedAt?: Timestamp;
 }
 
+/**
+ * projects/{id}/invitations/{inviteId} — lu par le chef (écran Équipe),
+ * écrit uniquement par les Cloud Functions. Le code n'y figure pas.
+ * Décisions du 22 déc. 2026 : lien + code de 30 minutes, 5 essais.
+ */
+export type InvitationStatus = "PENDING" | "ACCEPTED" | "CANCELLED";
+
+export interface Invitation {
+  id: string;
+  email: string;
+  emailLower?: string;
+  role: "collaborator" | "observer";
+  invitedBy: string;
+  inviterName?: string;
+  message?: string;
+  status: InvitationStatus;
+  createdAt?: Timestamp;
+  /** Échéances en millisecondes (Date.now()). */
+  linkExpiresAt?: number;
+  codeExpiresAt?: number;
+  codesSent?: number;
+  lastSentAt?: number;
+  /** 5 essais faux : il faut un nouveau code. */
+  codeLocked?: boolean;
+  acceptedBy?: string;
+}
+
 // projects/{id}/milestones/{id} — « Camps de Base »
 export interface Milestone {
   id: string;

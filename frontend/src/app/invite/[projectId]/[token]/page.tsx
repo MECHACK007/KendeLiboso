@@ -1,15 +1,19 @@
 import type { Metadata } from "next";
-import { PagePlaceholder } from "@/components/PagePlaceholder";
+import { Suspense } from "react";
+import { Loading } from "@/components/tasks/taskUi";
+import { InviteJoin } from "@/components/team/InviteJoin";
 
 export const metadata: Metadata = { title: "Invitation" };
 
+/**
+ * CDCF Phase A — Étape 4 · Phase B — Étape 8 : atterrissage depuis le lien
+ * reçu par e-mail, puis saisie du code de 30 minutes (5 essais).
+ * [token] est l'identifiant d'invitation contenu dans le lien.
+ */
 export default function Page() {
   return (
-    <PagePlaceholder
-      title={"Invitation"}
-      subtitle={"Atterrissage depuis le lien d'invitation reçu par email. "}
-      cdcf={"Phase A — Étape 4 · Phase B — Étape 8"}
-      todo={["Si non connecté → /login?redirect=… (l'email doit correspondre à l'invitation)","Afficher le message de bienvenue personnalisé de l'Admin","Appeler acceptInvite({ projectId, token }) puis rediriger vers /projects/{projectId}","Gérer les erreurs : expirée, déjà utilisée, autre adresse email"]}
-    />
+    <Suspense fallback={<Loading label="Ouverture de l'invitation…" />}>
+      <InviteJoin />
+    </Suspense>
   );
 }
