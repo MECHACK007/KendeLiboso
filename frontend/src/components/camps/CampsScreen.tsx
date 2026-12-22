@@ -55,7 +55,9 @@ export function CampsScreen() {
   if (project === undefined) return <Loading label="Chargement…" />;
   if (!project || !user) return <ProjectNotFound />;
 
-  const isChef = project.ownerId === user.uid;
+  // Montagne archivée : lecture seule pour tous, chef compris.
+  const archived = project.status === "ARCHIVED";
+  const isChef = project.ownerId === user.uid && !archived;
   const { rows, unassigned, progress } = campRows(project, milestones, tasks ?? []);
   const base = `/projects/${project.id}`;
 
@@ -78,7 +80,11 @@ export function CampsScreen() {
         <h1 className="mt-1 text-2xl font-bold sm:text-3xl">Camps de base</h1>
         <p className="mt-1 text-sm text-muted">
           Un camp est franchi quand la montagne atteint son seuil.
-          {isChef ? " Tu peux renommer les camps et changer l'ordre de ceux qui restent à atteindre." : " Seul le chef modifie les camps."}
+          {archived
+            ? " Montagne archivée : lecture seule."
+            : isChef
+              ? " Tu peux renommer les camps et changer l'ordre de ceux qui restent à atteindre."
+              : " Seul le chef modifie les camps."}
         </p>
       </header>
 

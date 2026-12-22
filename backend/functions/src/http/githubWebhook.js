@@ -78,6 +78,12 @@ app.post('/', async (req, res) => {
     const projectId = projectDoc.id;
     const project = projectDoc.data();
 
+    // Montagne archivée par le chef : lecture seule, les fusions ne la font
+    // plus monter (décision du 22 déc. 2026). Restaurée, elle repart.
+    if (project.status === 'ARCHIVED') {
+      return res.status(200).send('Projet archivé, événement ignoré');
+    }
+
     // Seul le webhook créé par l'écran GitHub compte : un autre webhook du
     // même dépôt (même signé avec le même secret) est ignoré.
     const hookId = req.headers['x-github-hook-id'];

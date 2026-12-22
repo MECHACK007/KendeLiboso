@@ -42,7 +42,6 @@ export async function createProject(uid: string, input: NewProjectInput): Promis
     tasksDone: 0,
     ascensionTheme: input.ascensionTheme,
     targetDate: input.targetDate ? Timestamp.fromDate(input.targetDate) : null,
-    ceremonyCompleted: false,
     timelapseUrl: null,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),

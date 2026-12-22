@@ -73,6 +73,8 @@ const NO_RIGHTS: TaskRights = { editContent: false, assign: false, claim: false,
 
 /** Chef (Admin) et collaborateurs peuvent créer des tâches ; l'observateur regarde. */
 export function canCreateTask(project: Project, uid: string) {
+  // Montagne archivée : lecture seule (réglages du projet, 22 déc. 2026).
+  if (project.status === "ARCHIVED") return false;
   return project.ownerId === uid || (project.members ?? []).includes(uid);
 }
 
@@ -80,7 +82,8 @@ export function taskRights(project: Project, task: Task, uid: string): TaskRight
   const isOwner = project.ownerId === uid;
   const isMember = isOwner || (project.members ?? []).includes(uid);
   // Une tâche terminée est figée : elle a été validée par une fusion sur GitHub.
-  if (!isMember || task.status === "DONE") return NO_RIGHTS;
+  // Montagne archivée : lecture seule pour tous.
+  if (!isMember || task.status === "DONE" || project.status === "ARCHIVED") return NO_RIGHTS;
   const assigned = task.assignedTo?.includes(uid) ?? false;
   return {
     editContent: isOwner || task.createdBy === uid,

@@ -30,6 +30,14 @@ async function requireChef(uid, projectId) {
   }
 }
 
+/** Montagne archivée : lecture seule, on n'invite plus (décision du 22 déc. 2026). */
+function requireOpen(project) {
+  if (project && project.status === 'ARCHIVED') {
+    throw new HttpsError('failed-precondition', 'Cette montagne est archivée. Restaure-la pour inviter quelqu\'un.', { reason: 'archived' });
+  }
+  return project;
+}
+
 /** Adresses (en minuscules) du chef et des collaborateurs, lues dans users/{uid}. */
 async function teamEmails(project) {
   const uids = [project.ownerId, ...(project.members || [])];
@@ -58,7 +66,7 @@ exports.sendInvite = functions.runWith({ secrets: [SMTP_PASS] }).https.onCall(as
     throw new HttpsError('invalid-argument', 'Seul le rôle Collaborateur est disponible pour l\'instant');
   }
 
-  const project = await requireChef(callerUid, projectId);
+  const project = requireOpen(await requireChef(callerUid, projectId));
 
   const allowed = await checkRateLimit(`invite_${callerUid}`, 10);
   if (!allowed) {
@@ -118,7 +126,7 @@ exports.sendInvite = functions.runWith({ secrets: [SMTP_PASS] }).https.onCall(as
 exports.resendInvite = functions.runWith({ secrets: [SMTP_PASS] }).https.onCall(async (data, context) => {
   const callerUid = requireAuth(context);
   const { projectId, inviteId } = data || {};
-  const project = await requireChef(callerUid, projectId);
+  const project = requireOpen(await requireChef(callerUid, projectId));
   if (!isSafeId(inviteId)) throw new HttpsError('invalid-argument', 'Invitation manquante');
 
   const snap = await inviteRef(projectId, inviteId).get();

@@ -51,6 +51,8 @@ export function TeamScreen() {
   if (!project || !user) return <ProjectNotFound />;
 
   const isChef = project.ownerId === user.uid;
+  // Montagne archivée : lecture seule, on n'invite plus (réglages du projet).
+  const archived = project.status === "ARCHIVED";
 
   return (
     <section className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-5 px-4 py-6 sm:px-6 md:py-8">
@@ -58,7 +60,9 @@ export function TeamScreen() {
         <p className="truncate text-xs uppercase tracking-widest text-cyan">{project.name}</p>
         <h1 className="mt-1 text-2xl font-bold sm:text-3xl">Équipe</h1>
         <p className="mt-1 text-sm text-muted">
-          {isChef
+          {archived
+            ? "Montagne archivée : la cordée ne change plus jusqu'à sa restauration."
+            : isChef
             ? "Invite ta cordée : chaque personne reçoit un lien et un code valable 30 minutes."
             : "La cordée de cette montagne. Seul le chef invite de nouveaux membres."}
         </p>
@@ -68,7 +72,7 @@ export function TeamScreen() {
 
       {isChef && (
         <>
-          <InviteForm projectId={project.id} />
+          {!archived && <InviteForm projectId={project.id} />}
           <PendingInvitations projectId={project.id} />
         </>
       )}
