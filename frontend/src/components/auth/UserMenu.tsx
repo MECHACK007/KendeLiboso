@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import { useAuth } from "@/components/auth/AuthProvider";
+import { Avatar } from "@/components/profile/Avatar";
 import { signOut } from "@/services/auth";
 
-/** Nom de l'utilisateur + déconnexion (RequireAuth renvoie ensuite vers /login). */
+/** Avatar et nom de l'utilisateur + déconnexion (RequireAuth renvoie ensuite vers /login). */
 export function UserMenu() {
   const { user } = useAuth();
   const [leaving, setLeaving] = useState(false);
@@ -14,6 +15,7 @@ export function UserMenu() {
 
   return (
     <div className="flex items-center gap-3 text-sm">
+      <Avatar name={user.displayName || user.email} src={user.photoURL} size={32} />
       <span className="hidden max-w-40 truncate text-foreground sm:inline" title={name}>
         {name}
       </span>

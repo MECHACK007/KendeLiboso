@@ -12,10 +12,12 @@ const { onProjectCreate, onProjectDelete } = require('./src/triggers/projects');
 
 // ── Fonctions HTTP / Callable ──
 const { app: githubWebhookApp } = require('./src/http/githubWebhook');
-const { sendInvite } = require('./src/http/sendInvite');
-const { acceptInvite } = require('./src/http/acceptInvite');
+const { sendInvite, resendInvite, cancelInvite } = require('./src/http/sendInvite');
+const { acceptInvite, getInvitePreview, requestInviteCode } = require('./src/http/acceptInvite');
 const { linkGithubAccount } = require('./src/http/linkGithubAccount');
-const { createGithubWebhook } = require('./src/http/createGithubWebhook');
+const { createGithubWebhook, updateGithubBranch } = require('./src/http/createGithubWebhook');
+const { listGithubRepos, listGithubBranches } = require('./src/http/githubRepos');
+const { GITHUB_WEBHOOK_SECRET } = require('./src/config');
 
 // Triggers
 exports.onTaskWrite = onTaskWrite;
@@ -26,11 +28,18 @@ exports.onProjectDelete = onProjectDelete;
 
 // HTTP endpoint public (vérifié par signature HMAC, voir githubWebhook.js)
 exports.githubWebhook = functions
-  .runWith({ memory: '256MB', timeoutSeconds: 30 })
+  .runWith({ memory: '256MB', timeoutSeconds: 30, secrets: [GITHUB_WEBHOOK_SECRET] })
   .https.onRequest(githubWebhookApp);
 
 // Fonctions callable (authentification Firebase obligatoire)
 exports.sendInvite = sendInvite;
+exports.resendInvite = resendInvite;
+exports.cancelInvite = cancelInvite;
+exports.getInvitePreview = getInvitePreview;
+exports.requestInviteCode = requestInviteCode;
 exports.acceptInvite = acceptInvite;
 exports.linkGithubAccount = linkGithubAccount;
 exports.createGithubWebhook = createGithubWebhook;
+exports.updateGithubBranch = updateGithubBranch;
+exports.listGithubRepos = listGithubRepos;
+exports.listGithubBranches = listGithubBranches;

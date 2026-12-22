@@ -33,19 +33,225 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/projects/$(projectId)).data;
     }
 
-    // Champs du profil users/{uid} modifiables par l'utilisateur lui-même
-    function editableProfileFields() {
-      return ['displayName', 'photoURL', 'notifPrefs', 'cameraPrefs', 'teamName', 'onboardedAt'];
+    // Montagne archivée par le chef : lecture seule pour tous (tâches, camps,
+    // compteur, commentaires) jusqu'à sa restauration (décision du 22 déc. 2026).
+    function isOpen(projectData) {
+      return projectData.get('status', 'ACTIVE') != 'ARCHIVED';
     }
 
+    // ───────────────────────────────────────────────
+    // RÉGLAGES DU PROJET (chef) — 22 déc. 2026
+    // ───────────────────────────────────────────────
+
+    // Nom : 3 à 80 caractères, pas uniquement des espaces (PROJECT_NAME_* côté front)
+    function validProjectName(n) {
+      return n is string && n.size() >= 3 && n.size() <= 80 && !n.matches('\\s*');
+    }
+
+    // Objectif : facultatif, 500 caractères au plus (PROJECT_DESCRIPTION_MAX)
+    function validProjectDescription(d) {
+      return d == null || (d is string && d.size() <= 500);
+    }
+
+    // Statut posé par le chef : archiver (depuis en cours ou sommet), ou
+    // restaurer. COMPLETED, completedAt et ceremonyPending ne viennent que du
+    // trigger onTaskWrite : en restaurant, on ne revient à COMPLETED que si
+    // le serveur avait posé completedAt.
+    function validStatusChange(before, after) {
+      let from = before.get('status', 'ACTIVE');
+      let to = after.get('status', 'ACTIVE');
+      return from == to ||
+        (to == 'ARCHIVED' && from in ['ACTIVE', 'COMPLETED']) ||
+        (from == 'ARCHIVED' && to == 'ACTIVE' && !('completedAt' in before)) ||
+        (from == 'ARCHIVED' && to == 'COMPLETED' && ('completedAt' in before));
+    }
+
+    // Modification du projet par le chef. Montagne archivée : seul le statut
+    // change (restauration). githubRepo reste réservé aux Cloud Functions.
+    function validProjectUpdate() {
+      let d = request.resource.data;
+      let before = resource.data;
+      let changed = d.diff(before).affectedKeys();
+      return changed.hasOnly(['name', 'description', 'targetDate', 'ascensionTheme', 'status', 'updatedAt']) &&
+        (isOpen(before) || changed.hasOnly(['status', 'updatedAt'])) &&
+        (!changed.hasAny(['name']) || validProjectName(d.name)) &&
+        (!changed.hasAny(['description']) || validProjectDescription(d.get('description', null))) &&
+        (!changed.hasAny(['targetDate']) || d.get('targetDate', null) == null || d.targetDate is timestamp) &&
+        (!changed.hasAny(['ascensionTheme']) || d.ascensionTheme in ['mountain', 'volcano', 'rocket']) &&
+        (!changed.hasAny(['updatedAt']) || d.updatedAt == request.time) &&
+        validStatusChange(before, d);
+    }
+
+    // Champs du profil users/{uid} modifiables par l'utilisateur lui-même
+    function editableProfileFields() {
+      return ['displayName', 'photoURL', 'notifPrefs', 'cameraPrefs', 'teamName', 'onboardedAt',
+        'profileCompletedAt'];
+    }
+
+    // Nom : 1 à 60 caractères, pas uniquement des espaces
     function validDisplayName(name) {
-      return name is string && name.size() >= 1 && name.size() <= 60;
+      return name is string && name.size() >= 1 && name.size() <= 60 && !name.matches('\\s*');
+    }
+
+    // Avatar : URL https (photo Google/GitHub ou fichier Storage) ou null = initiales.
+    // L'émulateur Storage local (http://127.0.0.1:9199) est aussi accepté.
+    function validPhotoURL(url) {
+      return url == null || (url is string && url.size() <= 2048 && (
+        url.matches('https://.+') || url.matches('http://(127[.]0[.]0[.]1|localhost):9199/.+')));
+    }
+
+    // Écran de profil obligatoire validé : horodatage serveur exact, et un nom
+    // valide présent dans le document au même moment.
+    function validProfileCompletion(data) {
+      return data.profileCompletedAt == request.time &&
+        'displayName' in data && validDisplayName(data.displayName);
     }
 
     // teamName : texte court ; onboardedAt : date posée par le client
     function validProfileExtras(data) {
       return (!('teamName' in data) || (data.teamName is string && data.teamName.size() <= 60)) &&
         (!('onboardedAt' in data) || data.onboardedAt is timestamp);
+    }
+
+    // ───────────────────────────────────────────────
+    // TÂCHES : numéro court, création, modification
+    // ───────────────────────────────────────────────
+
+    // Document d'une tâche à partir de son numéro : task_12 pour #task-12
+    function taskPath(projectId, n) {
+      return path('/databases/' + database + '/documents/projects/' + projectId + '/tasks/task_' + string(n));
+    }
+
+    function counterPath(projectId) {
+      return /databases/$(database)/documents/projects/$(projectId)/counters/tasks;
+    }
+
+    // Le chef et ses collaborateurs (members ne contient pas le chef)
+    function teamOf(p) {
+      return p.get('members', []).concat([p.ownerId]);
+    }
+
+    // Titre : 1 à 140 caractères, pas uniquement des espaces (TASK_TITLE_MAX côté front)
+    function validTaskTitle(t) {
+      return t is string && t.size() >= 1 && t.size() <= 140 && !t.matches('\\s*');
+    }
+
+    // Description : facultative, 4000 caractères au plus (TASK_DESCRIPTION_MAX)
+    function validTaskDescription(d) {
+      return d == null || (d is string && d.size() <= 4000);
+    }
+
+    // Camp : aucun, ou un camp qui existe dans ce projet
+    function validMilestoneRef(projectId, m) {
+      return m == null || (m is string &&
+        exists(/databases/$(database)/documents/projects/$(projectId)/milestones/$(m)));
+    }
+
+    // Assignés : 5 au plus. Le chef choisit dans l'équipe ; un collaborateur
+    // ne peut assigner que lui-même (ou personne).
+    function validAssignees(p, uids) {
+      return uids is list && uids.size() <= 5 &&
+        ((isOwner(p) && uids.hasOnly(teamOf(p))) || uids.hasOnly([request.auth.uid]));
+    }
+
+    function taskFields() {
+      return ['number', 'title', 'description', 'status', 'assignedTo', 'milestoneId',
+        'createdBy', 'createdAt', 'updatedAt'];
+    }
+
+    // Création : le numéro est celui que le compteur prend dans la même
+    // transaction (getAfter), l'identifiant est task_<numéro>, la tâche
+    // naît « À faire ».
+    function validNewTask(p, projectId, taskId, data) {
+      return data.keys().hasOnly(taskFields()) && data.keys().hasAll(taskFields()) &&
+        data.number is int && data.number >= 1 &&
+        taskId == 'task_' + string(data.number) &&
+        getAfter(counterPath(projectId)).data.value == data.number &&
+        data.status == 'TODO' &&
+        validTaskTitle(data.title) &&
+        validTaskDescription(data.description) &&
+        validAssignees(p, data.assignedTo) &&
+        validMilestoneRef(projectId, data.milestoneId) &&
+        data.createdBy == request.auth.uid &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function taskChanged(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasAny(keys);
+    }
+
+    // Modification par un membre (chef ou collaborateur) :
+    //  - une tâche terminée est figée ;
+    //  - numéro, auteur et date de création ne bougent jamais ;
+    //  - titre, description, camp : le chef ou l'auteur de la tâche ;
+    //  - assignés : le chef, ou un collaborateur qui prend une tâche libre ;
+    //  - statut : le chef ou une personne assignée, entre TODO, IN_PROGRESS
+    //    et IN_REVIEW. DONE vient seulement du webhook GitHub.
+    function validTaskUpdate(p, projectId) {
+      let d = request.resource.data;
+      let before = resource.data;
+      let isAuthor = before.get('createdBy', '') == request.auth.uid;
+      let isAssignee = request.auth.uid in before.get('assignedTo', []);
+      return before.status != 'DONE' &&
+        d.diff(before).affectedKeys().hasOnly(['title', 'description', 'milestoneId', 'assignedTo', 'status', 'updatedAt']) &&
+        d.updatedAt == request.time &&
+        (!taskChanged(['title', 'description', 'milestoneId']) || isOwner(p) || isAuthor) &&
+        (!taskChanged(['title']) || validTaskTitle(d.title)) &&
+        (!taskChanged(['description']) || validTaskDescription(d.description)) &&
+        (!taskChanged(['milestoneId']) || validMilestoneRef(projectId, d.milestoneId)) &&
+        (!taskChanged(['assignedTo']) ||
+          (isOwner(p) && validAssignees(p, d.assignedTo)) ||
+          (before.get('assignedTo', []).size() == 0 && d.assignedTo == [request.auth.uid])) &&
+        (!taskChanged(['status']) ||
+          ((isOwner(p) || isAssignee) && d.status in ['TODO', 'IN_PROGRESS', 'IN_REVIEW']));
+    }
+
+    // ───────────────────────────────────────────────
+    // CAMPS DE BASE (milestones)
+    // ───────────────────────────────────────────────
+
+    function campThresholds() {
+      return [25, 50, 75, 100];
+    }
+
+    // Nom : 1 à 40 caractères, pas uniquement des espaces (CAMP_NAME_MAX côté front)
+    function validCampName(n) {
+      return n is string && n.size() >= 1 && n.size() <= 40 && !n.matches('\\s*');
+    }
+
+    // Description : facultative, 280 caractères au plus (CAMP_DESCRIPTION_MAX)
+    function validCampDescription(d) {
+      return d == null || (d is string && d.size() <= 280);
+    }
+
+    // Création (à la naissance de la montagne, ou camp manquant recréé par le
+    // chef) : un seuil prévu, à atteindre.
+    function validNewMilestone(data) {
+      return data.keys().hasOnly(['name', 'description', 'threshold', 'order', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasAll(['name', 'threshold', 'status']) &&
+        validCampName(data.name) &&
+        validCampDescription(data.get('description', null)) &&
+        data.threshold in campThresholds() &&
+        data.status == 'PENDING' &&
+        (!('order' in data) || data.order is int);
+    }
+
+    // Modification par le chef : nom, description, ordre. Le seuil ne change
+    // que pour échanger deux camps encore à atteindre (avant ET après au-dessus
+    // de la progression actuelle) : un camp franchi reste à sa place.
+    function validMilestoneUpdate(p) {
+      let d = request.resource.data;
+      let before = resource.data;
+      let progress = p.get('progress', 0);
+      let changed = d.diff(before).affectedKeys();
+      return changed.hasOnly(['name', 'description', 'threshold', 'order', 'updatedAt']) &&
+        (!changed.hasAny(['name']) || validCampName(d.name)) &&
+        (!changed.hasAny(['description']) || validCampDescription(d.get('description', null))) &&
+        (!changed.hasAny(['order']) || d.order is int) &&
+        (!changed.hasAny(['updatedAt']) || d.updatedAt == request.time) &&
+        (!changed.hasAny(['threshold']) ||
+          (d.threshold in campThresholds() && before.threshold > progress && d.threshold > progress));
     }
 
     // ───────────────────────────────────────────────
@@ -61,12 +267,18 @@ service cloud.firestore {
       allow create: if isSignedIn() && request.auth.uid == userId &&
         request.resource.data.keys().hasOnly(editableProfileFields()) &&
         (!('displayName' in request.resource.data) || validDisplayName(request.resource.data.displayName)) &&
+        (!('photoURL' in request.resource.data) || validPhotoURL(request.resource.data.photoURL)) &&
+        (!('profileCompletedAt' in request.resource.data) || validProfileCompletion(request.resource.data)) &&
         validProfileExtras(request.resource.data);
       allow update: if isSignedIn() && request.auth.uid == userId &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(editableProfileFields()) &&
         // le nom n'est vérifié que s'il change (un nom Google long reste modifiable)
         (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['displayName']) ||
           validDisplayName(request.resource.data.displayName)) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['photoURL']) ||
+          validPhotoURL(request.resource.data.photoURL)) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['profileCompletedAt']) ||
+          validProfileCompletion(request.resource.data)) &&
         validProfileExtras(request.resource.data);
       allow delete: if false;
 
@@ -96,40 +308,89 @@ service cloud.firestore {
     }
 
     // ───────────────────────────────────────────────
+    // COLLECTION : _inviteSecrets (empreinte du code d'invitation, essais)
+    // Jamais accessible côté client, pas même au chef : seules les Cloud
+    // Functions lisent le code (haché) et comptent les 5 essais.
+    // ───────────────────────────────────────────────
+    match /_inviteSecrets/{key} {
+      allow read, write: if false;
+    }
+
+    // ───────────────────────────────────────────────
     // COLLECTION : projects
     // ───────────────────────────────────────────────
     match /projects/{projectId} {
       allow read: if hasAccess(resource.data);
-      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
-      allow update: if isOwner(resource.data);
+      // githubRepo (dépôt lié, branche suivie, webhook) n'est écrit que par
+      // les Cloud Functions de l'écran GitHub : le webhook s'y fie pour
+      // décider quelle fusion fait monter la montagne.
+      // Une montagne naît « en cours » : le sommet (COMPLETED, completedAt,
+      // ceremonyPending) n'est posé que par le trigger onTaskWrite.
+      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid &&
+        !('githubRepo' in request.resource.data) &&
+        request.resource.data.get('status', 'ACTIVE') == 'ACTIVE' &&
+        !request.resource.data.keys().hasAny(['completedAt', 'ceremonyPending']);
+      // Réglages du projet (chef) : nom, objectif, date cible, thème, archivage.
+      // Les compteurs (progress, tasksDone…) et membres viennent des Functions.
+      allow update: if isOwner(resource.data) && validProjectUpdate();
       allow delete: if isOwner(resource.data);
 
       // ── Sous-collection : milestones (jalons / camps de base) ──
+      // Décision du 22 déc. 2026 : un camp est franchi quand la progression
+      // atteint son seuil (25 / 50 / 75 / 100 %). status et completedAt sont
+      // écrits uniquement par le trigger onTaskWrite.
+      // Le chef seul modifie un camp : nom, description, et l'ordre des camps
+      // pas encore franchis (échange de seuils entre deux camps à atteindre).
       match /milestones/{milestoneId} {
         allow read: if hasAccess(getProject(projectId));
-        allow write: if isOwner(getProject(projectId));
+        allow create: if isOwner(getProject(projectId)) && isOpen(getProject(projectId)) &&
+          validNewMilestone(request.resource.data);
+        allow update: if isOwner(getProject(projectId)) && isOpen(getProject(projectId)) &&
+          validMilestoneUpdate(getProject(projectId));
+        allow delete: if false;
+      }
+
+      // ── Sous-collection : counters (numéros courts des tâches) ──
+      // counters/tasks = { value: N } : dernier numéro donné. Il n'avance que
+      // d'une unité, et seulement dans la même transaction que la création de
+      // la tâche task_N (existsAfter). Personne ne peut le remettre à zéro.
+      match /counters/{counterId} {
+        allow read: if hasAccess(getProject(projectId));
+        allow create: if counterId == 'tasks' && isMember(getProject(projectId)) && isOpen(getProject(projectId)) &&
+          request.resource.data.keys().hasOnly(['value']) &&
+          request.resource.data.value == 1 &&
+          existsAfter(taskPath(projectId, 1));
+        allow update: if counterId == 'tasks' && isMember(getProject(projectId)) && isOpen(getProject(projectId)) &&
+          request.resource.data.keys().hasOnly(['value']) &&
+          request.resource.data.value is int &&
+          request.resource.data.value == resource.data.value + 1 &&
+          existsAfter(taskPath(projectId, request.resource.data.value));
+        allow delete: if false;
       }
 
       // ── Sous-collection : tasks ──
+      // Décisions du 22 déc. 2026 :
+      //  - le chef ET les collaborateurs créent des tâches ;
+      //  - l'identifiant est task_N, N venant du compteur (#task-N dans GitHub) ;
+      //  - DONE (« Terminée ») ne vient QUE du webhook GitHub (Admin SDK) :
+      //    aucun client ne peut le poser, ni sortir une tâche de DONE.
       match /tasks/{taskId} {
         allow read: if hasAccess(getProject(projectId));
 
-        // L'Admin peut tout créer/supprimer
-        allow create, delete: if isOwner(getProject(projectId));
+        allow create: if isMember(getProject(projectId)) && isOpen(getProject(projectId)) &&
+          validNewTask(getProject(projectId), projectId, taskId, request.resource.data);
 
-        // L'Admin peut tout modifier
-        allow update: if isOwner(getProject(projectId)) ||
-          // Le Collaborateur assigné ne peut modifier QUE le statut de SA tâche
-          (
-            isMember(getProject(projectId)) &&
-            request.auth.uid in resource.data.assignedTo &&
-            request.resource.data.diff(resource.data).affectedKeys()
-              .hasOnly(['status', 'updatedAt'])
-          );
+        allow update: if isMember(getProject(projectId)) && isOpen(getProject(projectId)) &&
+          validTaskUpdate(getProject(projectId), projectId);
+
+        // Le chef supprime une tâche, sauf si elle est terminée (elle compte
+        // dans la progression de la montagne). Le numéro n'est pas réutilisé.
+        allow delete: if isOwner(getProject(projectId)) && isOpen(getProject(projectId)) &&
+          resource.data.status != 'DONE';
 
         match /comments/{commentId} {
           allow read: if hasAccess(getProject(projectId));
-          allow create: if isMember(getProject(projectId));
+          allow create: if isMember(getProject(projectId)) && isOpen(getProject(projectId));
           allow update, delete: if isSignedIn() && request.auth.uid == resource.data.authorId;
         }
       }
@@ -145,15 +406,50 @@ service cloud.firestore {
         allow read: if hasAccess(getProject(projectId));
         // Le client peut créer des entrées d'activité légères (ex: commentaire)
         // mais pas celles de type "commit"/"milestone" réservées aux Functions
-        allow create: if isMember(getProject(projectId)) &&
+        allow create: if isMember(getProject(projectId)) && isOpen(getProject(projectId)) &&
           request.resource.data.type in ['comment', 'task_update'];
         allow update, delete: if false;
       }
 
+      // ── Sous-collection : merges (fenêtre après fusion, 22 déc. 2026) ──
+      // Écrite uniquement par le webhook GitHub quand une fusion du chef dans
+      // la branche suivie (ou un push solo du chef) termine des tâches.
+      match /merges/{mergeId} {
+        allow read: if hasAccess(getProject(projectId));
+        allow write: if false;
+
+        // Marque « vu » : chacun pose la sienne, une fois, et ne lit que la sienne.
+        match /seen/{userId} {
+          allow read: if isSignedIn() && request.auth.uid == userId;
+          allow create: if isSignedIn() && request.auth.uid == userId &&
+            hasAccess(getProject(projectId)) &&
+            exists(/databases/$(database)/documents/projects/$(projectId)/merges/$(mergeId)) &&
+            request.resource.data.keys().hasOnly(['seenAt']) &&
+            request.resource.data.seenAt == request.time;
+          allow update, delete: if false;
+        }
+      }
+
+      // ── Sous-collection : summitSeen (écran du sommet, 22 déc. 2026) ──
+      // Chaque membre voit les félicitations une fois, puis pose sa marque :
+      // création seule, par lui-même, seulement quand le serveur a posé
+      // ceremonyPending (sommet atteint). Chacun ne lit que la sienne.
+      match /summitSeen/{userId} {
+        allow read: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isSignedIn() && request.auth.uid == userId &&
+          hasAccess(getProject(projectId)) &&
+          getProject(projectId).get('ceremonyPending', false) == true &&
+          request.resource.data.keys().hasOnly(['seenAt']) &&
+          request.resource.data.seenAt == request.time;
+        allow update, delete: if false;
+      }
+
       // ── Sous-collection : invitations (écrite uniquement par Cloud Functions) ──
-      match /invitations/{token} {
-        // Lecture restreinte à l'admin (liste des invités) — l'acceptation
-        // passe par la Cloud Function acceptInvite, pas une lecture directe
+      // Lien + code de 30 minutes, 5 essais (décision du 22 déc. 2026). Le
+      // document ne contient pas le code : son empreinte est dans _inviteSecrets.
+      match /invitations/{inviteId} {
+        // Lecture restreinte au chef (écran Équipe) — la personne invitée passe
+        // par getInvitePreview et acceptInvite, pas par une lecture directe
         allow read: if isOwner(getProject(projectId));
         allow write: if false;
       }

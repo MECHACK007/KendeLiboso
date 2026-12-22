@@ -38,6 +38,14 @@
       "fields": [
         { "fieldPath": "githubRepo.fullName", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "commits",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "linkedTaskRefs", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

@@ -7,7 +7,7 @@
  * vrai rate limiter (Redis/Memorystore). Pour le MVP, cette approche
  * Firestore suffit largement et ne coûte rien de plus.
  */
-const { db, Timestamp } = require('../admin');
+const { db } = require('../admin');
 
 const WINDOW_MS = 60 * 1000; // fenêtre glissante de 60 secondes
 

@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { Logo } from "@/components/Logo";
 import { RequireAuth } from "@/components/auth/RequireAuth";
+import { RequireProfile } from "@/components/auth/RequireProfile";
 import { UserMenu } from "@/components/auth/UserMenu";
 
-// Espace connecté : sans session, RequireAuth renvoie vers /login?redirect=…
+// Espace connecté : sans session, RequireAuth renvoie vers /login?redirect=… ;
+// sans profil validé, RequireProfile renvoie vers /complete-profile?redirect=…
 export default function AppLayout({ children }: LayoutProps<"/">) {
   return (
     <div className="flex flex-1 flex-col">
@@ -18,7 +20,9 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
         <UserMenu />
       </header>
       <main className="flex flex-1 flex-col">
-        <RequireAuth>{children}</RequireAuth>
+        <RequireAuth>
+          <RequireProfile>{children}</RequireProfile>
+        </RequireAuth>
       </main>
     </div>
   );

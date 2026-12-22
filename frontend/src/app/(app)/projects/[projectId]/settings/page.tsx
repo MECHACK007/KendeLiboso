@@ -1,15 +1,18 @@
 import type { Metadata } from "next";
-import { PagePlaceholder } from "@/components/PagePlaceholder";
+import { Suspense } from "react";
+import { ProjectSettingsScreen } from "@/components/projects/ProjectSettings";
+import { Loading } from "@/components/tasks/taskUi";
 
 export const metadata: Metadata = { title: "Réglages du projet" };
 
+/**
+ * CDCF Phase B — Étape 5 · Réglages d'une montagne existante (chef).
+ * Collaborateurs : lecture seule. Montagne archivée : lecture seule pour tous.
+ */
 export default function Page() {
   return (
-    <PagePlaceholder
-      title={"Réglages du projet"}
-      
-      cdcf={"Phase B — Étape 5"}
-      todo={["Modifier nom, description, date cible, thème","Archiver / supprimer le projet (Admin)"]}
-    />
+    <Suspense fallback={<Loading label="Chargement…" />}>
+      <ProjectSettingsScreen />
+    </Suspense>
   );
 }

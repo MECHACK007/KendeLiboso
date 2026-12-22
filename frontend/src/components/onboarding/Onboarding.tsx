@@ -219,7 +219,7 @@ export function Onboarding() {
             >
               <h2 className="font-semibold">Rejoindre une équipe</h2>
               <p className="mt-1 text-sm text-muted">
-                Ouvre le lien reçu par email, ou colle-le ici.
+                Ouvre le lien reçu par email, ou colle-le ici. Garde le code de l&apos;e-mail sous la main.
               </p>
               <div className="mt-4 flex gap-2">
                 <input
