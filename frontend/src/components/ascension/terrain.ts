@@ -166,9 +166,30 @@ const mix = (a: RGB, b: RGB, t: number): RGB => [
 ];
 
 const PALETTES = {
-  mountain: { low: hex("#174a3e"), mid: hex("#1e5a47"), rock: hex("#4a585c"), dark: hex("#2a3639"), top: hex("#f2fbfb") },
-  volcano: { low: hex("#2b211d"), mid: hex("#3a2a24"), rock: hex("#231a18"), dark: hex("#150f0e"), top: hex("#ff6a2b") },
-  rocket: { low: hex("#13282b"), mid: hex("#1b383a"), rock: hex("#2a4447"), dark: hex("#0f1e20"), top: hex("#3c5a5e") },
+  mountain: {
+    low: hex("#2f6b45"), // prairie
+    mid: hex("#1d4d36"), // forêt
+    rock: hex("#5d625f"), // roche claire
+    strata: hex("#4a4744"), // strates plus sombres et plus chaudes
+    dark: hex("#2b3133"), // parois raides
+    top: hex("#eef6f7"), // neige (albédo 0,85 au plus)
+  },
+  volcano: {
+    low: hex("#3a2c25"), // terre brûlée
+    mid: hex("#2b211d"),
+    rock: hex("#1f1917"), // basalte
+    dark: hex("#140f0e"),
+    ash: hex("#55504c"), // cendres près du sommet
+    top: hex("#ff6a2b"),
+  },
+  rocket: {
+    low: hex("#1f4a3c"),
+    mid: hex("#2a5a46"),
+    rock: hex("#3d4f50"),
+    dark: hex("#1b2a2b"),
+    apron: hex("#5f6a6e"), // béton de l'aire de lancement
+    top: hex("#3c5a5e"),
+  },
 } satisfies Record<AscensionTheme, Record<string, RGB>>;
 
 /** Couleur d'un sommet selon l'altitude, la pente et le thème (style low-poly). */
@@ -181,29 +202,99 @@ export function colorAt(
   hn: number, // altitude normalisée : 0 = pied, 1 = point culminant de CE relief
   slopeUp: number, // composante Y de la normale : 1 = plat, 0 = vertical
 ): RGB {
-  const P = PALETTES[theme];
   const jitter = 0.08 * n.noise(x * 3.1, z * 3.1);
   const r = Math.hypot(x, z);
+  // Variation douce de luminosité : évite l'effet « plastique uniforme ».
+  const shade = (c: RGB, k: number): RGB => [c[0] * k, c[1] * k, c[2] * k];
+  const vary = 1 + 0.6 * jitter;
 
   if (theme === "volcano") {
+    const P = PALETTES.volcano;
     if (r < CRATER_RADIUS * 0.92) return mix(hex("#ff4d12"), hex("#ffb347"), 0.5 + jitter * 3);
-    const rimGlow = smoothstep(CRATER_RADIUS * 1.9, CRATER_RADIUS, r);
-    const base = h < 0.5 ? mix(P.low, P.mid, h / 0.5) : mix(P.mid, P.rock, smoothstep(0.5, 2.2, h));
-    const steep = mix(base, P.dark, smoothstep(0.75, 0.45, slopeUp));
-    return mix(steep, hex("#8a2f14"), rimGlow * 0.85);
+    const rimGlow = smoothstep(CRATER_RADIUS * 1.7, CRATER_RADIUS, r);
+    let c: RGB = h < 0.5 ? mix(P.low, P.mid, h / 0.5) : mix(P.mid, P.rock, smoothstep(0.5, 2.0, h));
+    // Cendres claires sur les replats du haut, basalte sombre dans les pentes raides.
+    c = mix(c, P.ash, smoothstep(0.55, 0.85, hn) * smoothstep(0.55, 0.8, slopeUp) * 0.7);
+    c = mix(c, P.dark, smoothstep(0.75, 0.45, slopeUp));
+    return shade(mix(c, hex("#8a2f14"), rimGlow * 0.8), vary);
   }
 
   if (theme === "rocket") {
-    const c = mix(P.low, P.mid, smoothstep(0, 0.6, h));
-    return mix(c, P.rock, smoothstep(0.8, 0.5, slopeUp) * 0.6);
+    const P = PALETTES.rocket;
+    let c: RGB = mix(P.low, P.mid, smoothstep(0, 0.6, h) + jitter);
+    c = mix(c, P.rock, smoothstep(0.8, 0.5, slopeUp) * 0.6);
+    // Aire de lancement en béton autour du pas de tir.
+    return shade(mix(c, P.apron, smoothstep(1.9, 1.45, r)), vary);
   }
 
-  // Montagne : prairie → forêt → roche → neiges éternelles
-  let c: RGB = mix(P.low, P.mid, smoothstep(0, 0.12, hn));
-  c = mix(c, P.rock, smoothstep(0.36 + jitter, 0.52 + jitter, hn));
-  c = mix(c, P.dark, smoothstep(0.72, 0.42, slopeUp) * 0.75);
+  // Montagne : prairie → forêt → roche striée → neiges éternelles
+  const P = PALETTES.mountain;
+  let c: RGB = mix(P.low, P.mid, smoothstep(0.04, 0.16, hn + jitter));
+  const rock = mix(P.rock, P.strata, 0.5 + 0.5 * Math.sin(h * 9 + n.noise(x * 0.8, z * 0.8) * 2.5));
+  c = mix(c, rock, smoothstep(0.34 + jitter, 0.5 + jitter, hn));
+  c = mix(c, P.dark, smoothstep(0.72, 0.42, slopeUp) * 0.7);
   const snowLine = 0.64 + jitter * 1.5;
   const snow = smoothstep(snowLine, snowLine + 0.07, hn) * smoothstep(0.42, 0.62, slopeUp);
   c = mix(c, P.top, snow);
-  return mix(c, [c[0] * 1.15, c[1] * 1.15, c[2] * 1.15], jitter + 0.08);
+  return snow > 0.5 ? c : shade(c, vary);
+}
+
+/**
+ * Emplacements des sapins : dans la bande de forêt (pied de la montagne),
+ * sur les pentes douces, loin du sentier. Déterministe pour une graine.
+ */
+export function treeSpots(n: Noise, count: number, path: Vec3[]): { x: number; y: number; z: number; s: number; rot: number }[] {
+  const out: { x: number; y: number; z: number; s: number; rot: number }[] = [];
+  if (count <= 0) return out;
+  const rand = createNoise(0x7ee5 ^ Math.floor(n.noise(1.7, 2.3) * 1e6)).rand;
+  const peak = heightAt("mountain", n, 0, 0) || 1;
+  for (let tries = 0; tries < count * 12 && out.length < count; tries++) {
+    const a = rand() * Math.PI * 2;
+    const r = 1.6 + rand() * (ISLAND_RADIUS - 2.1);
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r;
+    const y = heightAt("mountain", n, x, z);
+    const hn = y / peak;
+    if (hn < 0.05 || hn > 0.36) continue;
+    // Pente : différence de hauteur sur un petit pas.
+    const dx = heightAt("mountain", n, x + 0.08, z) - y;
+    const dz = heightAt("mountain", n, x, z + 0.08) - y;
+    if (Math.hypot(dx, dz) / 0.08 > 0.9) continue;
+    // Bosquets : le bruit décide où la forêt est dense.
+    if (n.fbm(x * 0.9 + 11, z * 0.9 - 4, 3) < -0.05) continue;
+    if (path.some((p) => (p[0] - x) ** 2 + (p[2] - z) ** 2 < 0.06)) continue;
+    out.push({ x, y, z, s: 0.75 + rand() * 0.55, rot: rand() * Math.PI * 2 });
+  }
+  return out;
+}
+
+/**
+ * Coulées de lave : elles partent du bord du cratère et descendent la pente
+ * en serpentant. Chaque coulée est une liste de points posés sur le relief.
+ */
+export function lavaFlows(n: Noise, count: number, path: Vec3[]): Vec3[][] {
+  const flows: Vec3[][] = [];
+  const a0 = n.noise(4.2, -1.3) * Math.PI;
+  for (let f = 0; f < count; f++) {
+    let a = a0 + (f / count) * Math.PI * 2 + n.noise(f * 3.3, 0.5) * 0.6;
+    // Évite le sentier au départ : on décale la coulée si elle le croise.
+    const startClash = path.some((p) => {
+      const r = Math.hypot(p[0], p[2]);
+      return r < CRATER_RADIUS * 1.6 && Math.abs(Math.atan2(p[2], p[0]) - a) < 0.35;
+    });
+    if (startClash) a += 0.7;
+    const pts: Vec3[] = [];
+    const steps = 28;
+    const length = 1.6 + 0.9 * ((n.noise(f * 1.9, 7.1) + 1) / 2);
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const r = CRATER_RADIUS * 0.98 + t * length;
+      const wiggle = 0.25 * n.noise(f * 5.1, t * 3.4) * t;
+      const x = Math.cos(a + wiggle) * r;
+      const z = Math.sin(a + wiggle) * r;
+      pts.push([x, heightAt("volcano", n, x, z) + 0.025, z]);
+    }
+    flows.push(pts);
+  }
+  return flows;
 }

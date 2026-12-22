@@ -10,9 +10,9 @@
  * canvas et repositionnés à chaque image (projection 3D → écran) : pas de
  * racine React imbriquée, donc rien à démonter quand la scène change.
  */
-import { OrbitControls, Stars } from "@react-three/drei";
+import { Environment, Lightformer, OrbitControls, PerformanceMonitor, Stars } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import type { AscensionTheme, CameraMode } from "@/lib/types";
@@ -22,12 +22,25 @@ import {
   colorAt,
   createNoise,
   heightAt,
+  lavaFlows,
   pathPoints,
   pointAt,
   seedFrom,
+  treeSpots,
   type Noise,
   type Vec3,
 } from "./terrain";
+import {
+  FPS_BOUNDS,
+  QUALITY,
+  dprFor,
+  higherTier,
+  initialTier,
+  lowerTier,
+  readDevice,
+  type QualitySettings,
+  type QualityTier,
+} from "./quality";
 
 export interface PreviewCamp {
   name: string;
@@ -62,18 +75,46 @@ interface Props {
   onFrame?: (camera: { x: number; z: number; tx: number; tz: number }) => void;
   /** L'utilisateur a repris la main (glisser) : on quitte le suivi automatique. */
   onUserControl?: () => void;
+  /**
+   * La scène reste sous 30 images par seconde même au niveau le plus léger :
+   * la page peut basculer sur le dessin 2D (MountainArt).
+   */
+  onLowPerformance?: () => void;
 }
 
 type LabelRefs = RefObject<(HTMLDivElement | null)[]>;
 
+/**
+ * Éclairage (skill rendu-3d) : un soleil dominant placé de côté (environ 60°
+ * de l'axe de la caméra, en hauteur) pour donner du volume, un remplissage
+ * faible (ciel + reflets d'environnement) et un contre-jour froid ou chaud
+ * qui détache la silhouette du fond.
+ */
 const SCENE: Record<
   AscensionTheme,
-  { camera: Vec3; target: Vec3; fog: string; sun: string; rim: string; sky: string; ground: string; accent: string; accent2: string }
+  {
+    camera: Vec3;
+    target: Vec3;
+    fog: string;
+    sun: string;
+    sunIntensity: number;
+    rim: string;
+    rimIntensity: number;
+    sky: string;
+    ground: string;
+    /** Couleur de fond des reflets (environnement). */
+    env: string;
+    accent: string;
+    accent2: string;
+  }
 > = {
-  mountain: { camera: [10.8, 6.4, 10.8], target: [0, 1.7, 0], fog: "#0f1c20", sun: "#fff3df", rim: "#3fe0e0", sky: "#cdeeff", ground: "#0d2022", accent: "#1ae4e4", accent2: "#38ea9c" },
-  volcano: { camera: [10.6, 6.2, 10.6], target: [0, 1.3, 0], fog: "#1b0f0c", sun: "#ffd9bd", rim: "#ff6a2b", sky: "#ffb595", ground: "#1d0e0a", accent: "#ff7a35", accent2: "#ffc247" },
-  rocket: { camera: [13.5, 6.2, 13.5], target: [0, 3.4, 0], fog: "#080d18", sun: "#e2eaff", rim: "#7aa2ff", sky: "#a9bcff", ground: "#0a1420", accent: "#7aa2ff", accent2: "#1ae4e4" },
+  mountain: { camera: [10.8, 6.4, 10.8], target: [0, 1.7, 0], fog: "#0f1c20", sun: "#fff1dc", sunIntensity: 2.6, rim: "#6fd6e6", rimIntensity: 1.3, sky: "#cdeeff", ground: "#10241f", env: "#16292c", accent: "#1ae4e4", accent2: "#38ea9c" },
+  volcano: { camera: [10.6, 6.2, 10.6], target: [0, 1.3, 0], fog: "#1b0f0c", sun: "#ffd2b0", sunIntensity: 2.1, rim: "#ff6a2b", rimIntensity: 1.6, sky: "#ffb595", ground: "#1d0e0a", env: "#2a1611", accent: "#ff7a35", accent2: "#ffc247" },
+  rocket: { camera: [13.5, 6.2, 13.5], target: [0, 3.4, 0], fog: "#080d18", sun: "#e6edff", sunIntensity: 2.5, rim: "#7aa2ff", rimIntensity: 1.4, sky: "#a9bcff", ground: "#0a1420", env: "#141c33", accent: "#7aa2ff", accent2: "#1ae4e4" },
 };
+
+/** Soleil : de côté par rapport à la caméra (azimut 45°), haut dans le ciel. */
+const SUN_POSITION: Vec3 = [9, 10, -3.5];
 
 const SUMMIT_COLOR = "#38ea9c";
 
@@ -90,8 +131,31 @@ export default function AscensionPreview({
   onCampClick,
   onFrame,
   onUserControl,
+  onLowPerformance,
 }: Props) {
   const s = SCENE[theme];
+  // Garde de qualité : niveau de départ selon l'appareil (plafond), puis
+  // ajusté selon les images par seconde mesurées.
+  const [device] = useState(readDevice);
+  const ceiling = useMemo(() => initialTier(device), [device]);
+  const [tier, setTier] = useState<QualityTier>(ceiling);
+  const q = QUALITY[tier];
+  // Ombres et reflets suivent le plafond : on ne recompile pas les matériaux en cours de route.
+  const base = QUALITY[ceiling];
+  const lowStreak = useRef(0);
+  const onDecline = useCallback(() => {
+    const next = lowerTier(tier);
+    if (next) {
+      setTier(next);
+      return;
+    }
+    lowStreak.current += 1;
+    if (lowStreak.current >= 2) onLowPerformance?.();
+  }, [tier, onLowPerformance]);
+  const onIncline = useCallback(() => {
+    lowStreak.current = 0;
+    setTier((t) => higherTier(t, ceiling));
+  }, [ceiling]);
   const noise = useMemo(() => createNoise(seedFrom(`${theme}:${seedText || "kendeliboso"}`)), [theme, seedText]);
   const path = useMemo(() => pathPoints(theme, noise), [theme, noise]);
   const labels = useRef<(HTMLDivElement | null)[]>([]);
@@ -100,13 +164,15 @@ export default function AscensionPreview({
     <div className="relative h-full w-full">
       <Canvas
         camera={{ position: s.camera, fov: 38, near: 0.1, far: 200 }}
-        dpr={[1, 2]}
-        gl={{ antialias: true, alpha: true }}
+        dpr={dprFor(tier, device.devicePixelRatio)}
+        shadows={base.shadows ? "percentage" : false}
+        gl={{ antialias: tier !== "low", alpha: true, powerPreference: "high-performance", toneMapping: THREE.NeutralToneMapping, toneMappingExposure: 1.05 }}
         frameloop={reduceMotion ? "demand" : "always"}
         aria-label={`Aperçu 3D de la montagne « ${projectName || "Nouvelle montagne"} »`}
         role="img"
       >
         <fog attach="fog" args={[s.fog, 16, 34]} />
+        <PerformanceMonitor bounds={() => FPS_BOUNDS} ms={400} iterations={8} flipflops={4} onDecline={onDecline} onIncline={onIncline} />
         <ResponsiveFov />
         {mode ? (
           <CameraDirector
@@ -124,11 +190,12 @@ export default function AscensionPreview({
         ) : (
           <CameraRig position={s.camera} reduceMotion={reduceMotion} />
         )}
-        <hemisphereLight args={[s.sky, s.ground, 0.6]} />
-        <directionalLight position={[6, 10, 4]} intensity={2} color={s.sun} />
-        <directionalLight position={[-7, 3, -6]} intensity={1.1} color={s.rim} />
-        <Stars radius={60} depth={30} count={theme === "rocket" ? 4000 : 1800} factor={3} saturation={0} fade speed={reduceMotion ? 0 : 0.6} />
-        <World theme={theme} noise={noise} path={path} camps={camps} activeCamp={activeCamp} reduceMotion={reduceMotion} labels={labels} progress={progress} />
+        <hemisphereLight args={[s.sky, s.ground, 0.32]} />
+        <Sun color={s.sun} intensity={s.sunIntensity} shadows={base.shadows && tier === "high"} />
+        <directionalLight position={[-7, 3.5, -6]} intensity={s.rimIntensity} color={s.rim} />
+        <SceneEnvironment theme={theme} resolution={base.envResolution} />
+        <Stars radius={60} depth={30} count={theme === "rocket" ? q.stars * 2 : q.stars} factor={3} saturation={0} fade speed={reduceMotion ? 0 : 0.6} />
+        <World theme={theme} noise={noise} path={path} camps={camps} activeCamp={activeCamp} reduceMotion={reduceMotion} labels={labels} progress={progress} quality={q} shadows={base.shadows} />
         <HoloRings color={s.accent} reduceMotion={reduceMotion} />
         <OrbitControls
           makeDefault
@@ -194,6 +261,53 @@ function ResponsiveFov() {
     get().invalidate();
   }, [get, aspect]);
   return null;
+}
+
+/** Soleil principal ; ses ombres sont cadrées serrées sur l'île (ordinateur seulement). */
+function Sun({ color, intensity, shadows }: { color: string; intensity: number; shadows: boolean }) {
+  const ref = useRef<THREE.DirectionalLight>(null);
+  useEffect(() => {
+    const light = ref.current;
+    if (!light) return;
+    const c = light.shadow.camera;
+    c.left = c.bottom = -ISLAND_RADIUS - 0.8;
+    c.right = c.top = ISLAND_RADIUS + 0.8;
+    c.near = 2;
+    c.far = 30;
+    c.updateProjectionMatrix();
+    light.shadow.needsUpdate = true;
+  }, [shadows]);
+  return (
+    <directionalLight
+      ref={ref}
+      position={SUN_POSITION}
+      intensity={intensity}
+      color={color}
+      castShadow={shadows}
+      shadow-mapSize={[1024, 1024]}
+      shadow-bias={-0.0004}
+      shadow-normalBias={0.02}
+      shadow-radius={3}
+    />
+  );
+}
+
+/**
+ * Reflets : petit studio de panneaux lumineux rendu UNE seule fois (frames=1),
+ * sans fichier HDRI ni téléchargement. Sans lui, le métal de la fusée paraît
+ * noir et le reste terne.
+ */
+function SceneEnvironment({ theme, resolution }: { theme: AscensionTheme; resolution: number }) {
+  const s = SCENE[theme];
+  return (
+    <Environment key={theme} frames={1} resolution={resolution} environmentIntensity={0.45}>
+      <color attach="background" args={[s.env]} />
+      <Lightformer form="rect" intensity={4} color={s.sun} position={[SUN_POSITION[0], SUN_POSITION[1], SUN_POSITION[2]]} scale={[6, 6, 1]} target={[0, 0, 0]} />
+      <Lightformer form="rect" intensity={1.6} color={s.sky} position={[0, 9, 0]} scale={[10, 10, 1]} target={[0, 0, 0]} />
+      <Lightformer form="rect" intensity={2.2} color={s.rim} position={[-8, 3, -6]} scale={[2, 7, 1]} target={[0, 0, 0]} />
+      <Lightformer form="circle" intensity={0.5} color={s.ground} position={[0, -6, 0]} scale={[14, 14, 1]} target={[0, 0, 0]} />
+    </Environment>
+  );
 }
 
 /** Changement de thème : la caméra glisse vers le cadrage du nouveau décor. */
@@ -351,6 +465,8 @@ function World({
   reduceMotion,
   labels,
   progress,
+  quality,
+  shadows,
 }: {
   theme: AscensionTheme;
   noise: Noise;
@@ -360,9 +476,13 @@ function World({
   reduceMotion: boolean;
   labels: LabelRefs;
   progress?: number;
+  quality: QualitySettings;
+  /** Ombres portées possibles sur cet appareil. */
+  shadows: boolean;
 }) {
   const s = SCENE[theme];
-  const terrain = useMemo(() => buildTerrain(theme, noise), [theme, noise]);
+  const segments = quality.terrainSegments;
+  const terrain = useMemo(() => buildTerrain(theme, noise, segments), [theme, noise, segments]);
   const underside = useMemo(() => buildUnderside(noise), [noise]);
   // Libère la mémoire GPU de l'ancien relief à chaque régénération.
   useEffect(() => () => terrain.dispose(), [terrain]);
@@ -410,14 +530,20 @@ function World({
 
   return (
     <group ref={group}>
-      <mesh geometry={terrain}>
-        <meshStandardMaterial vertexColors flatShading roughness={0.92} metalness={0.02} />
+      <mesh geometry={terrain} castShadow={shadows} receiveShadow={shadows}>
+        <meshStandardMaterial vertexColors flatShading roughness={0.9} metalness={0} />
       </mesh>
       <mesh geometry={underside}>
-        <meshStandardMaterial vertexColors flatShading roughness={1} />
+        <meshStandardMaterial vertexColors flatShading roughness={0.95} />
       </mesh>
 
-      <AscensionPath points={path} from={s.accent} to={s.accent2} />
+      <AscensionPath
+        points={path}
+        from={s.accent}
+        to={s.accent2}
+        reached={progress === undefined ? 1 : progress / 100}
+        segments={theme === "rocket" ? Math.round(quality.pathSegments / 2) : quality.pathSegments}
+      />
       <Climber points={path} color={s.accent2} reduceMotion={reduceMotion} at={progress === undefined ? undefined : progress / 100} />
 
       {camps.map((camp, i) => (
@@ -430,21 +556,33 @@ function World({
           reached={progress !== undefined && progress >= camp.threshold}
           accent={s.accent}
           reduceMotion={reduceMotion}
+          shadows={shadows}
         />
       ))}
 
-      {theme === "mountain" && <Clouds reduceMotion={reduceMotion} />}
-      {theme === "volcano" && <Lava noise={noise} reduceMotion={reduceMotion} />}
-      {theme === "rocket" && <LaunchSite noise={noise} reduceMotion={reduceMotion} />}
+      {theme === "mountain" && (
+        <>
+          <Forest noise={noise} path={path} count={quality.trees} shadows={shadows} />
+          <Clouds reduceMotion={reduceMotion} />
+        </>
+      )}
+      {theme === "volcano" && (
+        <>
+          <LavaFlows noise={noise} path={path} glow={quality.pathSegments >= 240} />
+          <Lava noise={noise} reduceMotion={reduceMotion} embers={quality.embers} />
+          <Smoke noise={noise} count={quality.smoke} reduceMotion={reduceMotion} />
+        </>
+      )}
+      {theme === "rocket" && <LaunchSite noise={noise} reduceMotion={reduceMotion} radial={quality.radial} shadows={shadows} />}
     </group>
   );
 }
 
 /* ─────────────────────────── Géométries ─────────────────────────── */
 
-function buildTerrain(theme: AscensionTheme, noise: Noise) {
+function buildTerrain(theme: AscensionTheme, noise: Noise, segments: number) {
   const size = ISLAND_RADIUS * 2.2;
-  const g = new THREE.PlaneGeometry(size, size, 160, 160);
+  const g = new THREE.PlaneGeometry(size, size, segments, segments);
   g.rotateX(-Math.PI / 2);
   const pos = g.attributes.position as THREE.BufferAttribute;
 
@@ -508,30 +646,58 @@ function buildUnderside(noise: Noise) {
 
 /* ─────────────────────────── Chemin & grimpeur ─────────────────────────── */
 
-function AscensionPath({ points, from, to }: { points: Vec3[]; from: string; to: string }) {
+/**
+ * Sentier d'ascension : la partie franchie brille (dégradé de l'accent), le
+ * reste est estompé, et le halo ne couvre que le chemin parcouru.
+ */
+function AscensionPath({
+  points,
+  from,
+  to,
+  reached,
+  segments,
+}: {
+  points: Vec3[];
+  from: string;
+  to: string;
+  /** Fraction franchie (0–1). */
+  reached: number;
+  segments: number;
+}) {
   const { core, glow } = useMemo(() => {
+    const done = Math.min(1, Math.max(0, reached));
+    const radial = 6;
     const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
-    const make = (radius: number) => {
-      const tubular = 360;
-      const radial = 6;
-      const g = new THREE.TubeGeometry(curve, tubular, radius, radial, false);
+    const a = new THREE.Color(from);
+    const b = new THREE.Color(to);
+    const dim = new THREE.Color("#2f4245");
+    const c = new THREE.Color();
+    const color = (g: THREE.TubeGeometry, tubular: number, span: number) => {
       const colors = new Float32Array(g.attributes.position.count * 3);
-      const a = new THREE.Color(from);
-      const b = new THREE.Color(to);
-      const c = new THREE.Color();
       for (let i = 0; i < g.attributes.position.count; i++) {
-        c.copy(a).lerp(b, Math.floor(i / (radial + 1)) / tubular);
+        const t = (Math.floor(i / (radial + 1)) / tubular) * span;
+        c.copy(a).lerp(b, t);
+        if (t > done + 0.002) c.lerp(dim, 0.72);
         colors.set([c.r, c.g, c.b], i * 3);
       }
       g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
       return g;
     };
-    return { core: make(0.03), glow: make(0.09) };
-  }, [points, from, to]);
+    const core = color(new THREE.TubeGeometry(curve, segments, 0.03, radial, false), segments, 1);
+    let glow: THREE.TubeGeometry | null = null;
+    if (done > 0.01) {
+      // Halo : seulement la partie franchie, recoupée à la progression exacte.
+      const count = Math.max(2, Math.round(points.length * done));
+      const sub = Array.from({ length: count + 1 }, (_, i) => new THREE.Vector3(...pointAt(points, (i / count) * done)));
+      const tubular = Math.max(8, Math.round(segments * done));
+      glow = color(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(sub), tubular, 0.09, radial, false), tubular, done);
+    }
+    return { core, glow };
+  }, [points, from, to, reached, segments]);
   useEffect(
     () => () => {
       core.dispose();
-      glow.dispose();
+      glow?.dispose();
     },
     [core, glow],
   );
@@ -541,9 +707,11 @@ function AscensionPath({ points, from, to }: { points: Vec3[]; from: string; to:
       <mesh geometry={core}>
         <meshBasicMaterial vertexColors toneMapped={false} />
       </mesh>
-      <mesh geometry={glow}>
-        <meshBasicMaterial vertexColors toneMapped={false} transparent opacity={0.22} blending={THREE.AdditiveBlending} depthWrite={false} />
-      </mesh>
+      {glow && (
+        <mesh geometry={glow}>
+          <meshBasicMaterial vertexColors toneMapped={false} transparent opacity={0.24} blending={THREE.AdditiveBlending} depthWrite={false} />
+        </mesh>
+      )}
     </group>
   );
 }
@@ -587,6 +755,7 @@ function CampMarker({
   reached = false,
   accent,
   reduceMotion,
+  shadows,
 }: {
   theme: AscensionTheme;
   position: Vec3;
@@ -595,45 +764,71 @@ function CampMarker({
   reached?: boolean;
   accent: string;
   reduceMotion: boolean;
+  shadows: boolean;
 }) {
   const ring = useRef<THREE.Mesh>(null);
   const summit = threshold === 100;
+  const tone = reached ? SUMMIT_COLOR : accent;
 
   useFrame(({ clock }) => {
     if (!ring.current) return;
     const pulse = reduceMotion ? 0 : (Math.sin(clock.elapsedTime * 3) + 1) / 2;
     const base = active ? 1.6 : 1;
     ring.current.scale.setScalar(base + pulse * (active ? 0.5 : 0.15));
-    (ring.current.material as THREE.MeshBasicMaterial).opacity = active ? 0.9 : 0.45 + pulse * 0.2;
+    (ring.current.material as THREE.MeshBasicMaterial).opacity = active ? 0.9 : reached ? 0.75 : 0.45 + pulse * 0.2;
   });
 
   const isOrbit = theme === "rocket";
   const flagH = summit ? 0.75 : 0.5;
 
+  if (isOrbit) {
+    // Fusée : chaque camp est une orbite ; franchie, elle passe au vert et se double d'un anneau.
+    return (
+      <group position={position}>
+        <mesh ref={ring} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[0.55, reached ? 0.024 : 0.016, 8, 64]} />
+          <meshBasicMaterial color={tone} transparent toneMapped={false} blending={THREE.AdditiveBlending} depthWrite={false} />
+        </mesh>
+        {reached && (
+          <mesh rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.66, 0.008, 6, 64]} />
+            <meshBasicMaterial color={tone} transparent opacity={0.45} toneMapped={false} depthWrite={false} />
+          </mesh>
+        )}
+      </group>
+    );
+  }
+
   return (
     <group position={position}>
-      {isOrbit ? (
-        // Fusée : chaque camp est une orbite franchie
-        <mesh ref={ring} rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[0.55, 0.018, 8, 64]} />
-          <meshBasicMaterial color={accent} transparent toneMapped={false} blending={THREE.AdditiveBlending} />
+      <mesh ref={ring} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
+        <ringGeometry args={[0.15, 0.2, 32]} />
+        <meshBasicMaterial color={tone} transparent toneMapped={false} blending={THREE.AdditiveBlending} side={THREE.DoubleSide} depthWrite={false} />
+      </mesh>
+      {/* Socle de pierre : ancre le camp sur le relief */}
+      <mesh position={[0, 0.025, 0]} castShadow={shadows} receiveShadow={shadows}>
+        <cylinderGeometry args={[0.09, 0.12, 0.07, 6]} />
+        <meshStandardMaterial color="#6b6f6e" roughness={0.85} flatShading />
+      </mesh>
+      {/* Tente des camps intermédiaires ; cairn au sommet */}
+      {summit ? (
+        <mesh position={[-0.09, 0.1, 0.05]} castShadow={shadows}>
+          <icosahedronGeometry args={[0.06, 0]} />
+          <meshStandardMaterial color="#8a8d8b" roughness={0.9} flatShading />
         </mesh>
       ) : (
-        <>
-          <mesh ref={ring} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
-            <ringGeometry args={[0.13, 0.18, 32]} />
-            <meshBasicMaterial color={accent} transparent toneMapped={false} blending={THREE.AdditiveBlending} side={THREE.DoubleSide} depthWrite={false} />
-          </mesh>
-          {/* Mât */}
-          <mesh position={[0, flagH / 2, 0]}>
-            <cylinderGeometry args={[0.012, 0.012, flagH, 6]} />
-            <meshStandardMaterial color="#dfe9ea" metalness={0.6} roughness={0.3} />
-          </mesh>
-          {/* Fanion */}
-          <Flag height={flagH} color={summit || reached ? SUMMIT_COLOR : accent} big={summit} reduceMotion={reduceMotion} />
-        </>
+        <mesh position={[-0.13, 0.07, 0.08]} rotation={[0, Math.PI / 4, 0]} castShadow={shadows}>
+          <coneGeometry args={[0.085, 0.12, 4]} />
+          <meshStandardMaterial color={reached ? "#2f8f66" : "#c2633a"} roughness={0.7} flatShading />
+        </mesh>
       )}
-
+      {/* Mât */}
+      <mesh position={[0, flagH / 2 + 0.05, 0]} castShadow={shadows}>
+        <cylinderGeometry args={[0.012, 0.012, flagH, 6]} />
+        <meshStandardMaterial color="#dfe9ea" metalness={1} roughness={0.3} />
+      </mesh>
+      {/* Fanion */}
+      <Flag height={flagH + 0.05} color={summit || reached ? SUMMIT_COLOR : accent} big={summit} reduceMotion={reduceMotion} />
     </group>
   );
 }
@@ -699,11 +894,149 @@ function Clouds({ reduceMotion }: { reduceMotion: boolean }) {
   );
 }
 
-function Lava({ noise, reduceMotion }: { noise: Noise; reduceMotion: boolean }) {
+/** Forêt de sapins low-poly, instanciée (un seul appel de dessin par matériau). */
+function Forest({ noise, path, count, shadows }: { noise: Noise; path: Vec3[]; count: number; shadows: boolean }) {
+  const foliage = useRef<THREE.InstancedMesh>(null);
+  const trunks = useRef<THREE.InstancedMesh>(null);
+  const spots = useMemo(() => treeSpots(noise, count, path), [noise, count, path]);
+
+  useEffect(() => {
+    const f = foliage.current;
+    const t = trunks.current;
+    if (!f || !t) return;
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const pos = new THREE.Vector3();
+    const scl = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    const c = new THREE.Color();
+    const dark = new THREE.Color("#173b2a");
+    const light = new THREE.Color("#2c6040");
+    spots.forEach((p, i) => {
+      q.setFromAxisAngle(up, p.rot);
+      scl.setScalar(p.s);
+      m.compose(pos.set(p.x, p.y + 0.06 * p.s + 0.13 * p.s, p.z), q, scl);
+      f.setMatrixAt(i, m);
+      m.compose(pos.set(p.x, p.y + 0.03 * p.s, p.z), q, scl);
+      t.setMatrixAt(i, m);
+      f.setColorAt(i, c.copy(dark).lerp(light, (Math.sin(i * 12.9898) + 1) / 2));
+    });
+    f.count = t.count = spots.length;
+    f.instanceMatrix.needsUpdate = t.instanceMatrix.needsUpdate = true;
+    if (f.instanceColor) f.instanceColor.needsUpdate = true;
+    f.computeBoundingSphere();
+    t.computeBoundingSphere();
+  }, [spots]);
+
+  if (spots.length === 0) return null;
+  return (
+    <group>
+      <instancedMesh key={`f${spots.length}`} ref={foliage} args={[undefined, undefined, spots.length]} castShadow={shadows} receiveShadow={shadows}>
+        <coneGeometry args={[0.1, 0.3, 6]} />
+        <meshStandardMaterial roughness={0.85} flatShading />
+      </instancedMesh>
+      <instancedMesh key={`t${spots.length}`} ref={trunks} args={[undefined, undefined, spots.length]}>
+        <cylinderGeometry args={[0.014, 0.02, 0.07, 5]} />
+        <meshStandardMaterial color="#4a3426" roughness={0.9} />
+      </instancedMesh>
+    </group>
+  );
+}
+
+/** Coulées de lave : rubans incandescents du bord du cratère vers le pied. */
+function LavaFlows({ noise, path, glow }: { noise: Noise; path: Vec3[]; glow: boolean }) {
+  const geometries = useMemo(() => {
+    const hot = new THREE.Color("#ffd27a");
+    const mid = new THREE.Color("#ff5a1f");
+    const cold = new THREE.Color("#5a1a0c");
+    const c = new THREE.Color();
+    return lavaFlows(noise, 3, path).map((pts) => {
+      const curve = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p)));
+      const make = (radius: number) => {
+        const tubular = 48;
+        const radial = 5;
+        const g = new THREE.TubeGeometry(curve, tubular, radius, radial, false);
+        const colors = new Float32Array(g.attributes.position.count * 3);
+        for (let i = 0; i < g.attributes.position.count; i++) {
+          const t = Math.floor(i / (radial + 1)) / tubular;
+          // La lave refroidit en descendant : jaune au cratère, rouge sombre au bout.
+          if (t < 0.5) c.copy(hot).lerp(mid, t / 0.5);
+          else c.copy(mid).lerp(cold, (t - 0.5) / 0.5);
+          colors.set([c.r, c.g, c.b], i * 3);
+        }
+        g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+        return g;
+      };
+      return { core: make(0.032), halo: glow ? make(0.075) : null };
+    });
+  }, [noise, path, glow]);
+  useEffect(
+    () => () =>
+      geometries.forEach(({ core, halo }) => {
+        core.dispose();
+        halo?.dispose();
+      }),
+    [geometries],
+  );
+  return (
+    <group>
+      {geometries.map(({ core, halo }, i) => (
+        <group key={i}>
+          <mesh geometry={core}>
+            <meshBasicMaterial vertexColors toneMapped={false} />
+          </mesh>
+          {halo && (
+            <mesh geometry={halo}>
+              <meshBasicMaterial vertexColors toneMapped={false} transparent opacity={0.22} blending={THREE.AdditiveBlending} depthWrite={false} />
+            </mesh>
+          )}
+        </group>
+      ))}
+    </group>
+  );
+}
+
+/** Panache de fumée au-dessus du cratère : quelques bouffées qui montent et s'étalent. */
+function Smoke({ noise, count, reduceMotion }: { noise: Noise; count: number; reduceMotion: boolean }) {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const floor = heightAt("volcano", noise, 0, 0);
+  const tmp = useMemo(() => new THREE.Object3D(), []);
+  const place = useCallback(
+    (time: number) => {
+      const mesh = ref.current;
+      if (!mesh) return;
+      for (let i = 0; i < count; i++) {
+        const life = (time * 0.07 + i / count) % 1; // 0 = naissance, 1 = dissipée
+        const drift = life * 1.4;
+        tmp.position.set(0.35 * Math.sin(i * 2.4) * life + drift * 0.5, floor + 0.9 + life * 3.2, 0.3 * Math.cos(i * 1.7) * life - drift * 0.2);
+        tmp.scale.setScalar(0.25 + life * 0.85);
+        tmp.rotation.set(i, i * 0.7 + time * 0.1, 0);
+        tmp.updateMatrix();
+        mesh.setMatrixAt(i, tmp.matrix);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+    },
+    [count, floor, tmp],
+  );
+  useEffect(() => place(4), [place]);
+  useFrame(({ clock }) => {
+    if (!reduceMotion) place(clock.elapsedTime);
+  });
+  if (count <= 0) return null;
+  return (
+    <instancedMesh key={count} ref={ref} args={[undefined, undefined, count]} frustumCulled={false}>
+      <icosahedronGeometry args={[0.5, 1]} />
+      <meshStandardMaterial color="#5b524e" roughness={1} transparent opacity={0.32} depthWrite={false} flatShading />
+    </instancedMesh>
+  );
+}
+
+function Lava({ noise, reduceMotion, embers }: { noise: Noise; reduceMotion: boolean; embers: number }) {
   const floor = heightAt("volcano", noise, 0, 0) + 0.06;
   const light = useRef<THREE.PointLight>(null);
   const points = useRef<THREE.Points>(null);
-  const COUNT = 180;
+  // Nombre fixé au montage : le tirage aléatoire de la graine reste le même.
+  const [COUNT] = useState(embers);
   const top = floor + 4;
 
   const { positions, speeds } = useMemo(() => {
@@ -716,7 +1049,7 @@ function Lava({ noise, reduceMotion }: { noise: Noise; reduceMotion: boolean }) 
       speeds[i] = 0.4 + noise.rand() * 0.9;
     }
     return { positions, speeds };
-  }, [noise, floor]);
+  }, [noise, floor, COUNT]);
 
   useFrame(({ clock }, dt) => {
     if (light.current) light.current.intensity = 14 + Math.sin(clock.elapsedTime * 4) * 3 + Math.sin(clock.elapsedTime * 11) * 1.5;
@@ -754,85 +1087,166 @@ function Lava({ noise, reduceMotion }: { noise: Noise; reduceMotion: boolean }) 
   );
 }
 
-function LaunchSite({ noise, reduceMotion }: { noise: Noise; reduceMotion: boolean }) {
+/** Profil de la fusée (rayon, hauteur) : jupe, fût, ogive. Tourné autour de Y par LatheGeometry. */
+function rocketProfile(): THREE.Vector2[] {
+  const pts: THREE.Vector2[] = [new THREE.Vector2(0.001, 0), new THREE.Vector2(0.27, 0), new THREE.Vector2(0.3, 0.22), new THREE.Vector2(0.3, 1.95)];
+  // Ogive tangente : courbe douce jusqu'à la pointe.
+  const steps = 14;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    pts.push(new THREE.Vector2(Math.max(0.004, 0.3 * Math.cos((t * Math.PI) / 2) ** 0.85), 1.95 + t * 0.85));
+  }
+  return pts;
+}
+
+/** Aileron au contour arrondi, extrudé avec un léger biseau (les arêtes accrochent la lumière). */
+function finGeometry() {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.lineTo(0, 0.62);
+  shape.quadraticCurveTo(0.12, 0.42, 0.3, 0.12);
+  shape.lineTo(0.32, -0.06);
+  shape.quadraticCurveTo(0.16, -0.02, 0, 0);
+  const g = new THREE.ExtrudeGeometry(shape, { depth: 0.026, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.008, bevelSegments: 2, curveSegments: 8 });
+  g.translate(0, 0, -0.013);
+  return g;
+}
+
+function Rocket({ radial, shadows }: { radial: number; shadows: boolean }) {
+  const parts = useMemo(() => {
+    const body = new THREE.LatheGeometry(rocketProfile(), radial);
+    const bell = new THREE.LatheGeometry(
+      [new THREE.Vector2(0.11, 0.02), new THREE.Vector2(0.13, -0.05), new THREE.Vector2(0.17, -0.16), new THREE.Vector2(0.21, -0.26), new THREE.Vector2(0.19, -0.27)],
+      radial,
+    );
+    const fin = finGeometry();
+    return { body, bell, fin };
+  }, [radial]);
+  useEffect(
+    () => () => {
+      parts.body.dispose();
+      parts.bell.dispose();
+      parts.fin.dispose();
+    },
+    [parts],
+  );
+
+  return (
+    <group>
+      {/* Fût peint : blanc cassé, satiné (pas de blanc pur qui délave) */}
+      <mesh geometry={parts.body} castShadow={shadows} receiveShadow={shadows}>
+        <meshStandardMaterial color="#e6ebee" roughness={0.38} metalness={0} />
+      </mesh>
+      {/* Pointe et bandes de couleur */}
+      <mesh position={[0, 2.62, 0]} castShadow={shadows}>
+        <coneGeometry args={[0.105, 0.19, radial]} />
+        <meshStandardMaterial color="#1ae4e4" roughness={0.3} />
+      </mesh>
+      {[0.62, 1.9].map((y) => (
+        <mesh key={y} position={[0, y, 0]}>
+          <cylinderGeometry args={[0.304, 0.304, 0.07, radial, 1, true]} />
+          <meshStandardMaterial color="#7aa2ff" roughness={0.35} />
+        </mesh>
+      ))}
+      {/* Hublot : cerclage métal + vitre sombre qui reflète le ciel */}
+      <group position={[0, 1.48, 0.3]}>
+        <mesh>
+          <torusGeometry args={[0.085, 0.016, 10, 28]} />
+          <meshStandardMaterial color="#c9d2d8" metalness={1} roughness={0.22} />
+        </mesh>
+        <mesh position={[0, 0, -0.004]}>
+          <circleGeometry args={[0.078, 28]} />
+          <meshStandardMaterial color="#0d1b2e" roughness={0.06} metalness={0} emissive="#1d4a8a" emissiveIntensity={0.35} />
+        </mesh>
+      </group>
+      {/* Ailerons */}
+      {[0, 1, 2, 3].map((i) => (
+        <group key={i} rotation={[0, (i / 4) * Math.PI * 2 + Math.PI / 4, 0]}>
+          <mesh geometry={parts.fin} position={[0.28, 0.02, 0]} castShadow={shadows}>
+            <meshStandardMaterial color="#38ea9c" roughness={0.35} />
+          </mesh>
+        </group>
+      ))}
+      {/* Tuyère métallique */}
+      <mesh geometry={parts.bell} castShadow={shadows}>
+        <meshStandardMaterial color="#9aa3aa" metalness={1} roughness={0.32} side={THREE.DoubleSide} />
+      </mesh>
+    </group>
+  );
+}
+
+function LaunchSite({ noise, reduceMotion, radial, shadows }: { noise: Noise; reduceMotion: boolean; radial: number; shadows: boolean }) {
   const ground = heightAt("rocket", noise, 0, 0);
-  const flame = useRef<THREE.Mesh>(null);
+  const flame = useRef<THREE.Group>(null);
   const rocket = useRef<THREE.Group>(null);
+  const beacons = useRef<THREE.MeshBasicMaterial>(null);
 
   useFrame(({ clock }) => {
     if (reduceMotion) return;
     const t = clock.elapsedTime;
     if (flame.current) flame.current.scale.set(1, 0.85 + Math.sin(t * 30) * 0.12 + Math.sin(t * 13) * 0.08, 1);
     if (rocket.current) rocket.current.position.x = Math.sin(t * 40) * 0.004; // vibration moteur
+    if (beacons.current) beacons.current.opacity = Math.sin(t * 3) > 0.2 ? 1 : 0.25; // feux de la tour
   });
 
   const padTop = ground + 0.12;
+  const engine = 0.3; // hauteur de la tuyère sous le fût
   return (
     <group>
-      {/* Plateforme */}
-      <mesh position={[0, ground + 0.06, 0]}>
-        <cylinderGeometry args={[1.15, 1.3, 0.12, 40]} />
-        <meshStandardMaterial color="#26353a" metalness={0.5} roughness={0.5} />
+      {/* Plateforme en béton avec liseré lumineux */}
+      <mesh position={[0, ground + 0.06, 0]} receiveShadow={shadows} castShadow={shadows}>
+        <cylinderGeometry args={[1.15, 1.3, 0.12, radial]} />
+        <meshStandardMaterial color="#59646a" roughness={0.82} />
       </mesh>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, padTop + 0.005, 0]}>
         <ringGeometry args={[0.85, 0.92, 64]} />
         <meshBasicMaterial color="#7aa2ff" toneMapped={false} />
       </mesh>
+      {/* Fosse des gaz sous la fusée */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, padTop + 0.004, 0]}>
+        <circleGeometry args={[0.34, radial]} />
+        <meshStandardMaterial color="#1b2226" roughness={0.95} />
+      </mesh>
 
       {/* Fusée */}
-      <group ref={rocket} position={[0, padTop, 0]}>
-        <mesh position={[0, 1.25, 0]}>
-          <cylinderGeometry args={[0.26, 0.3, 1.9, 28]} />
-          <meshStandardMaterial color="#eef4f6" metalness={0.35} roughness={0.35} />
-        </mesh>
-        <mesh position={[0, 2.55, 0]}>
-          <coneGeometry args={[0.26, 0.75, 28]} />
-          <meshStandardMaterial color="#1ae4e4" emissive="#1ae4e4" emissiveIntensity={0.25} metalness={0.3} roughness={0.3} />
-        </mesh>
-        <mesh position={[0, 1.75, 0.255]}>
-          <circleGeometry args={[0.09, 20]} />
-          <meshBasicMaterial color="#9fe9ff" toneMapped={false} />
-        </mesh>
-        <mesh position={[0, 0.85, 0]}>
-          <torusGeometry args={[0.295, 0.025, 8, 32]} />
-          <meshBasicMaterial color="#7aa2ff" toneMapped={false} />
-        </mesh>
-        {[0, 1, 2].map((i) => (
-          <group key={i} rotation={[0, (i / 3) * Math.PI * 2, 0]}>
-            <mesh position={[0.36, 0.42, 0]}>
-              <boxGeometry args={[0.22, 0.5, 0.035]} />
-              <meshStandardMaterial color="#38ea9c" metalness={0.3} roughness={0.4} />
-            </mesh>
-          </group>
-        ))}
-        <mesh position={[0, 0.2, 0]}>
-          <cylinderGeometry args={[0.16, 0.24, 0.22, 20]} />
-          <meshStandardMaterial color="#2a3236" metalness={0.8} roughness={0.3} />
-        </mesh>
-        <mesh ref={flame} position={[0, -0.05, 0]} rotation={[Math.PI, 0, 0]}>
-          <coneGeometry args={[0.16, 0.5, 20]} />
-          <meshBasicMaterial color="#ffb347" transparent opacity={0.85} toneMapped={false} blending={THREE.AdditiveBlending} />
-        </mesh>
-        <pointLight position={[0, -0.2, 0]} color="#ff9a3c" intensity={6} distance={3} decay={2} />
+      <group ref={rocket} position={[0, padTop + engine, 0]}>
+        <Rocket radial={radial} shadows={shadows} />
+        <group ref={flame} position={[0, -0.27, 0]}>
+          <mesh position={[0, -0.25, 0]} rotation={[Math.PI, 0, 0]}>
+            <coneGeometry args={[0.17, 0.5, 20, 1, true]} />
+            <meshBasicMaterial color="#ff8a2a" transparent opacity={0.6} toneMapped={false} blending={THREE.AdditiveBlending} depthWrite={false} side={THREE.DoubleSide} />
+          </mesh>
+          <mesh position={[0, -0.14, 0]} rotation={[Math.PI, 0, 0]}>
+            <coneGeometry args={[0.08, 0.28, 16]} />
+            <meshBasicMaterial color="#fff2c4" transparent opacity={0.9} toneMapped={false} blending={THREE.AdditiveBlending} depthWrite={false} />
+          </mesh>
+        </group>
+        <pointLight position={[0, -0.45, 0]} color="#ff9a3c" intensity={6} distance={3} decay={2} />
       </group>
 
       {/* Tour de lancement */}
       <group position={[0.95, padTop, 0]}>
         {[-0.14, 0.14].map((z) => (
-          <mesh key={z} position={[0, 1.5, z]}>
-            <boxGeometry args={[0.05, 3, 0.05]} />
-            <meshStandardMaterial color="#5c6b72" metalness={0.7} roughness={0.4} />
+          <mesh key={z} position={[0, 1.6, z]} castShadow={shadows}>
+            <boxGeometry args={[0.05, 3.2, 0.05]} />
+            <meshStandardMaterial color="#7d8a90" metalness={1} roughness={0.45} />
           </mesh>
         ))}
         {Array.from({ length: 8 }, (_, i) => (
-          <mesh key={i} position={[0, 0.3 + i * 0.36, 0]}>
+          <mesh key={i} position={[0, 0.3 + i * 0.38, 0]} castShadow={shadows}>
             <boxGeometry args={[0.04, 0.04, 0.3]} />
-            <meshStandardMaterial color="#5c6b72" metalness={0.7} roughness={0.4} />
+            <meshStandardMaterial color="#7d8a90" metalness={1} roughness={0.45} />
           </mesh>
         ))}
-        <mesh position={[-0.33, 2.2, 0]}>
-          <boxGeometry args={[0.6, 0.05, 0.08]} />
-          <meshStandardMaterial color="#7aa2ff" emissive="#7aa2ff" emissiveIntensity={0.4} />
+        {/* Bras d'accès vers le hublot */}
+        <mesh position={[-0.33, engine + 1.48, 0]}>
+          <boxGeometry args={[0.6, 0.05, 0.1]} />
+          <meshStandardMaterial color="#7aa2ff" emissive="#7aa2ff" emissiveIntensity={0.35} roughness={0.4} />
+        </mesh>
+        {/* Feux d'obstacle en haut de la tour */}
+        <mesh position={[0, 3.25, 0]}>
+          <sphereGeometry args={[0.035, 10, 10]} />
+          <meshBasicMaterial ref={beacons} color="#ff4d4d" transparent toneMapped={false} />
         </mesh>
       </group>
 
