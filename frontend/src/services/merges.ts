@@ -107,3 +107,22 @@ export function summarizeMerges(events: MergeEvent[]) {
     progressAfter: last?.progressAfter ?? 0,
   };
 }
+
+/** Fusions lues au plus pour la page Rapports (une montagne en compte bien moins). */
+export const MERGE_HISTORY_MAX = 500;
+
+/**
+ * Toutes les fusions d'un projet, de la plus ancienne à la plus récente, pour
+ * la page Rapports (courbe de progression, contributions, dernières fusions).
+ * null : lecture refusée.
+ */
+export function watchMergeHistory(projectId: string, onChange: (events: MergeEvent[] | null) => void): () => void {
+  return onSnapshot(
+    query(collection(db, "projects", projectId, "merges"), orderBy("createdAt", "asc"), limit(MERGE_HISTORY_MAX)),
+    (snap) => onChange(snap.docs.map((d) => ({ ...(d.data() as Omit<MergeEvent, "id">), id: d.id }))),
+    (err) => {
+      console.error(err);
+      onChange(null);
+    },
+  );
+}
