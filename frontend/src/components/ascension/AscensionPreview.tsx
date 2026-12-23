@@ -12,7 +12,7 @@
  */
 import { Environment, Lightformer, OrbitControls, PerformanceMonitor, Stars } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import type { AscensionTheme, CameraMode } from "@/lib/types";
@@ -80,9 +80,57 @@ interface Props {
    * la page peut basculer sur le dessin 2D (MountainArt).
    */
   onLowPerformance?: () => void;
+  /**
+   * Bandes du canvas couvertes par l'interface (pixels CSS), sur téléphone :
+   * la scène est cadrée et centrée dans la zone libre entre les deux.
+   */
+  insets?: { top: number; bottom: number };
 }
 
 type LabelRefs = RefObject<(HTMLDivElement | null)[]>;
+type Insets = { top: number; bottom: number };
+const NO_INSETS: Insets = { top: 0, bottom: 0 };
+
+/**
+ * Encombrement de chaque décor vu de face (unités) : demi-largeur de l'île et
+ * demi-hauteur de ce qui doit rester visible (sommet, trajectoire de la fusée).
+ */
+const EXTENT: Record<AscensionTheme, { half: number; tall: number }> = {
+  mountain: { half: 5.3, tall: 3.4 },
+  volcano: { half: 5.3, tall: 3.1 },
+  rocket: { half: 5.3, tall: 4.6 },
+};
+
+/**
+ * Recul de la caméra sur un écran vertical : coefficient (≥ 1) appliqué aux
+ * distances du cadrage d'origine, pensé pour un écran large, pour que l'île
+ * tienne en largeur et en hauteur dans la zone libre du canvas.
+ */
+function fitFactor(theme: AscensionTheme, fov: number, width: number, height: number, insets: Insets, baseDistance: number) {
+  if (width >= height || height <= 0) return 1;
+  const free = Math.max(120, height - insets.top - insets.bottom);
+  const t = Math.tan(THREE.MathUtils.degToRad(fov / 2));
+  const halfH = Math.atan((t * width) / height);
+  const halfV = Math.atan((t * free) / height);
+  const { half, tall } = EXTENT[theme];
+  const need = Math.max(half / Math.tan(halfH) + half * 0.35, tall / Math.tan(halfV) + half * 0.35);
+  return Math.round(Math.max(1, need / baseDistance) * 100) / 100;
+}
+
+/**
+ * Hauteur de la vue Satellite (21 sur écran large) : l'île, vue du dessus,
+ * doit tenir dans la plus petite dimension de la zone libre.
+ */
+function overheadHeight(fov: number, width: number, height: number, insets: Insets) {
+  if (height <= 0) return 21;
+  const free = Math.max(120, height - insets.top - insets.bottom);
+  const t = Math.tan(THREE.MathUtils.degToRad(fov / 2));
+  const half = Math.atan((t * Math.min(width, free)) / height);
+  return Math.max(21, Math.round((ISLAND_RADIUS * 1.08) / Math.tan(half) + 0.6));
+}
+
+/** Champ de vision : 38° partout ; un peu plus ouvert en portrait, sans déformer. */
+const fovFor = (aspect: number) => (aspect < 1 ? 42 : 38);
 
 /**
  * Éclairage (skill rendu-3d) : un soleil dominant placé de côté (environ 60°
@@ -132,6 +180,7 @@ export default function AscensionPreview({
   onFrame,
   onUserControl,
   onLowPerformance,
+  insets = NO_INSETS,
 }: Props) {
   const s = SCENE[theme];
   // Garde de qualité : niveau de départ selon l'appareil (plafond), puis
@@ -172,30 +221,48 @@ export default function AscensionPreview({
         role="img"
       >
         <fog attach="fog" args={[s.fog, 16, 34]} />
+        <FogFollow />
         <PerformanceMonitor bounds={() => FPS_BOUNDS} ms={400} iterations={8} flipflops={4} onDecline={onDecline} onIncline={onIncline} />
-        <ResponsiveFov />
-        {mode ? (
-          <CameraDirector
-            mode={mode}
-            focus={focus}
-            camps={camps}
-            path={path}
-            progress={progress ?? 0}
-            home={s.camera}
-            homeTarget={s.target}
-            reduceMotion={reduceMotion}
-            onFrame={onFrame}
-            onUserControl={onUserControl}
-          />
-        ) : (
-          <CameraRig position={s.camera} reduceMotion={reduceMotion} />
-        )}
+        <Framing theme={theme} insets={insets}>
+          {(fit, overhead) =>
+            mode ? (
+              <CameraDirector
+                mode={mode}
+                focus={focus}
+                camps={camps}
+                path={path}
+                progress={progress ?? 0}
+                home={s.camera}
+                homeTarget={s.target}
+                fit={fit}
+                overhead={overhead}
+                reduceMotion={reduceMotion}
+                onFrame={onFrame}
+                onUserControl={onUserControl}
+              />
+            ) : (
+              <CameraRig position={s.camera} target={s.target} fit={fit} reduceMotion={reduceMotion} />
+            )
+          }
+        </Framing>
         <hemisphereLight args={[s.sky, s.ground, 0.32]} />
         <Sun color={s.sun} intensity={s.sunIntensity} shadows={base.shadows && tier === "high"} />
         <directionalLight position={[-7, 3.5, -6]} intensity={s.rimIntensity} color={s.rim} />
         <SceneEnvironment theme={theme} resolution={base.envResolution} />
         <Stars radius={60} depth={30} count={theme === "rocket" ? q.stars * 2 : q.stars} factor={3} saturation={0} fade speed={reduceMotion ? 0 : 0.6} />
-        <World theme={theme} noise={noise} path={path} camps={camps} activeCamp={activeCamp} reduceMotion={reduceMotion} labels={labels} progress={progress} quality={q} shadows={base.shadows} />
+        <World
+          theme={theme}
+          noise={noise}
+          path={path}
+          camps={camps}
+          activeCamp={activeCamp}
+          reduceMotion={reduceMotion}
+          labels={labels}
+          insets={insets}
+          progress={progress}
+          quality={q}
+          shadows={base.shadows}
+        />
         <HoloRings color={s.accent} reduceMotion={reduceMotion} />
         <OrbitControls
           makeDefault
@@ -205,7 +272,7 @@ export default function AscensionPreview({
           enablePan={false}
           enableDamping
           minDistance={mode ? 1.4 : 8}
-          maxDistance={mode ? 30 : 24}
+          maxDistance={mode ? 42 : 36}
           maxPolarAngle={Math.PI * 0.48}
         />
       </Canvas>
@@ -222,7 +289,8 @@ export default function AscensionPreview({
               ref={(el) => {
                 labels.current[i] = el;
               }}
-              className="absolute left-0 top-0 opacity-0 will-change-transform"
+              className="absolute left-0 top-0 opacity-0 transition-opacity duration-300 will-change-transform"
+              style={{ transformOrigin: "0 0" }}
             >
               <div
                 onClick={onCampClick ? () => onCampClick(i) : undefined}
@@ -250,16 +318,68 @@ export default function AscensionPreview({
   );
 }
 
-/** Canvas en portrait (mobile) : on élargit le champ pour garder toute l'île. */
-function ResponsiveFov() {
+/**
+ * Cadrage selon la forme du canvas (écran vertical surtout) :
+ * - champ de vision modéré (pas de grand-angle qui déforme l'île) ;
+ * - recul de la caméra (fit) pour que l'île tienne dans la zone libre ;
+ * - décalage de l'image (setViewOffset) pour centrer la scène entre les
+ *   bandes couvertes par l'interface, sans bouger la caméra ni la cible.
+ *   Les étiquettes suivent : la projection tient compte du décalage.
+ */
+function Framing({ theme, insets, children }: { theme: AscensionTheme; insets: Insets; children: (fit: number, overhead: number) => ReactNode }) {
   const get = useThree((st) => st.get);
-  const aspect = useThree((st) => st.size.width / st.size.height);
+  const width = useThree((st) => st.size.width);
+  const height = useThree((st) => st.size.height);
+  const aspect = width / Math.max(1, height);
+  const fov = fovFor(aspect);
+  const s = SCENE[theme];
+  const base = Math.hypot(s.camera[0] - s.target[0], s.camera[1] - s.target[1], s.camera[2] - s.target[2]);
+  const portrait = aspect < 1;
+  const top = portrait ? insets.top : 0;
+  const bottom = portrait ? insets.bottom : 0;
+  const fit = fitFactor(theme, fov, width, height, { top, bottom }, base);
+  const overhead = overheadHeight(fov, width, height, { top, bottom });
+  const shift = useRef(0);
+  const goal = (top - bottom) / 2;
+
   useEffect(() => {
     const camera = get().camera as THREE.PerspectiveCamera;
-    camera.fov = aspect < 1 ? Math.min(70, 38 / Math.pow(aspect, 0.75)) : 38;
+    camera.fov = fov;
     camera.updateProjectionMatrix();
     get().invalidate();
-  }, [get, aspect]);
+  }, [get, fov]);
+
+  useFrame(({ camera, invalidate }, dt) => {
+    const cam = camera as THREE.PerspectiveCamera;
+    shift.current += (goal - shift.current) * (1 - Math.exp(-dt * 6));
+    if (Math.abs(goal - shift.current) < 0.5) shift.current = goal;
+    const want = Math.abs(shift.current) < 0.01 ? null : shift.current;
+    const view = cam.view?.enabled ? cam.view : null;
+    if (want === null) {
+      if (view) cam.clearViewOffset();
+    } else if (!view || view.fullWidth !== width || view.fullHeight !== height || Math.abs(view.offsetY + want) > 0.01) {
+      cam.setViewOffset(width, height, 0, -want, width, height);
+    }
+    if (shift.current !== goal) invalidate();
+  });
+
+  return <>{children(fit, overhead)}</>;
+}
+
+/**
+ * Brouillard calé sur la distance de la caméra à sa cible : la scène ne se
+ * noie pas quand la caméra recule (écran vertical), et l'arrière-plan lointain
+ * se fond toujours dans le fond.
+ */
+function FogFollow() {
+  const controls = useThree((st) => st.controls) as OrbitControlsImpl | null;
+  useFrame(({ camera, scene }) => {
+    const fog = scene.fog as THREE.Fog | null;
+    if (!fog) return;
+    const d = controls ? camera.position.distanceTo(controls.target) : camera.position.length();
+    fog.near = Math.max(6, d);
+    fog.far = fog.near + 18;
+  });
   return null;
 }
 
@@ -311,15 +431,22 @@ function SceneEnvironment({ theme, resolution }: { theme: AscensionTheme; resolu
 }
 
 /** Changement de thème : la caméra glisse vers le cadrage du nouveau décor. */
-function CameraRig({ position, reduceMotion }: { position: Vec3; reduceMotion: boolean }) {
+function CameraRig({ position, target, fit, reduceMotion }: { position: Vec3; target: Vec3; fit: number; reduceMotion: boolean }) {
   const get = useThree((st) => st.get);
   const flying = useRef(false);
-  const goal = useMemo(() => new THREE.Vector3(...position), [position]);
+  // Écran vertical : même direction, plus de recul (fit).
+  const goal = useMemo(() => {
+    const t = new THREE.Vector3(...target);
+    return new THREE.Vector3(...position).sub(t).multiplyScalar(fit).add(t);
+  }, [position, target, fit]);
   const first = useRef(true);
 
   useEffect(() => {
     if (first.current) {
-      first.current = false; // cadrage initial : déjà donné par <Canvas camera>
+      first.current = false;
+      // Cadrage initial : celui de <Canvas camera>, reculé d'emblée si besoin.
+      get().camera.position.copy(goal);
+      get().invalidate();
       return;
     }
     if (reduceMotion) {
@@ -355,6 +482,8 @@ function CameraDirector({
   progress,
   home,
   homeTarget,
+  fit,
+  overhead,
   reduceMotion,
   onFrame,
   onUserControl,
@@ -366,6 +495,10 @@ function CameraDirector({
   progress: number;
   home: Vec3;
   homeTarget: Vec3;
+  /** Recul supplémentaire sur écran vertical (1 = cadrage d'origine). */
+  fit: number;
+  /** Hauteur de la vue Satellite. */
+  overhead: number;
   reduceMotion: boolean;
   onFrame?: Props["onFrame"];
   onUserControl?: () => void;
@@ -379,7 +512,11 @@ function CameraDirector({
   const out = useMemo(() => new THREE.Vector3(), []);
 
   /** Cadrage « près d'un point du sentier » : en retrait vers l'extérieur et au-dessus. */
+  // Plans rapprochés sur écran vertical : un peu plus de recul, sans excès.
+  const near = Math.min(1.3, fit);
   const frameNear = (t: number, back: number, up: number, look = 0) => {
+    back *= near;
+    up *= near;
     const [x, y, z] = pointAt(path, t);
     const [lx, ly, lz] = pointAt(path, Math.min(1, t + look));
     out.set(x, 0, z);
@@ -399,11 +536,11 @@ function CameraDirector({
     const camp = focus ? camps[focus.camp] : null;
     if (camp) frameNear(camp.threshold / 100, 3.2, 1.8);
     else if (mode === "satellite") {
-      goalPos.set(0.4, 21, 1.2);
+      goalPos.set(0.4 * (overhead / 21), overhead, 1.2 * (overhead / 21));
       goalTarget.set(0, 0.6, 0);
     } else if (mode === "orbital") {
-      goalPos.set(...home);
       goalTarget.set(...homeTarget);
+      goalPos.set(...home).sub(goalTarget).multiplyScalar(fit).add(goalTarget);
     } else if (mode === "macro") frameNear(p, 3.8, 2.4, 0.05);
     else frameNear(0, 4, 2.1, 0.08); // ascension : départ du pied
     ascent.current = mode === "ascension" && !camp && reduceMotion ? p : 0;
@@ -421,7 +558,7 @@ function CameraDirector({
     }
     // frameNear lit des refs stables : seule la consigne compte ici.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, focus?.key, p, reduceMotion, controls, path]);
+  }, [mode, focus?.key, p, reduceMotion, controls, path, fit, overhead]);
 
   // L'utilisateur fait glisser : on lui rend la main.
   useEffect(() => {
@@ -464,6 +601,7 @@ function World({
   activeCamp,
   reduceMotion,
   labels,
+  insets,
   progress,
   quality,
   shadows,
@@ -475,6 +613,7 @@ function World({
   activeCamp: number | null;
   reduceMotion: boolean;
   labels: LabelRefs;
+  insets: Insets;
   progress?: number;
   quality: QualitySettings;
   /** Ombres portées possibles sur cet appareil. */
@@ -496,6 +635,25 @@ function World({
   }, [noise, reduceMotion]);
 
   const tmp = useMemo(() => new THREE.Vector3(), []);
+  const eye = useMemo(() => new THREE.Vector3(), []);
+  const probe = useMemo(() => new THREE.Vector3(), []);
+  const inverse = useMemo(() => new THREE.Matrix4(), []);
+
+  /**
+   * Le relief cache-t-il ce point (repère de l'île) vu de l'œil ? On suit le
+   * rayon et on compare à la hauteur du terrain : pas de lancer de rayon sur
+   * des dizaines de milliers de triangles à chaque image.
+   */
+  const hidden = (point: THREE.Vector3) => {
+    const steps = 22;
+    for (let k = 1; k < steps; k++) {
+      probe.lerpVectors(eye, point, k / steps);
+      if (Math.hypot(probe.x, probe.z) > ISLAND_RADIUS) continue;
+      if (probe.y < heightAt(theme, noise, probe.x, probe.z) - 0.03) return true;
+    }
+    return false;
+  };
+
   useFrame(({ camera, size }, dt) => {
     const g = group.current;
     if (!g) return;
@@ -504,34 +662,64 @@ function World({
     g.scale.setScalar(0.82 + 0.18 * e);
     g.position.y = -0.8 * (1 - e);
     g.updateMatrixWorld();
+    inverse.copy(g.matrixWorld).invert();
+    eye.copy(camera.position).applyMatrix4(inverse);
 
     // Projection des étiquettes : point 3D au-dessus du camp → pixels du canvas.
     const orbit = theme === "rocket";
+    const margin = 6;
+    const placed: { el: HTMLDivElement; left: number; top: number; w: number; h: number; k: number; depth: number }[] = [];
     camps.forEach((camp, i) => {
       const el = labels.current[i];
       if (!el) return;
       const [x, y, z] = pointAt(path, camp.threshold / 100);
       const lift = orbit ? 0.1 : (camp.threshold === 100 ? 0.75 : 0.5) + 0.22;
+      // Le camp lui-même (pied du mât) doit être visible, pas seulement le haut de l'étiquette.
+      const occluded = !orbit && hidden(tmp.set(x, y + 0.12, z));
       tmp.set(x + (orbit ? 0.62 : 0), y + lift, z).applyMatrix4(g.matrixWorld);
       const dist = camera.position.distanceTo(tmp);
       tmp.project(camera);
-      if (tmp.z > 1) {
+      if (occluded || tmp.z > 1 || Math.abs(tmp.x) > 1.02 || Math.abs(tmp.y) > 1.02) {
         el.style.opacity = "0";
         return;
       }
+      const k = Math.min(1.2, Math.max(0.85, 14 / dist));
+      const w = el.offsetWidth * k;
+      const h = el.offsetHeight * k;
       const px = ((tmp.x + 1) / 2) * size.width;
       const py = ((1 - tmp.y) / 2) * size.height;
-      const k = Math.min(1.2, Math.max(0.85, 14 / dist));
-      el.style.transform = `translate(${px}px, ${py}px) scale(${k}) translate(${orbit ? "0, -50%" : "-50%, -100%"})`;
-      el.style.transformOrigin = "0 0";
-      el.style.opacity = "1";
+      // Ancre : centrée au-dessus du camp, ou à droite de l'orbite (fusée).
+      let left = orbit ? px : px - w / 2;
+      const top = orbit ? py - h / 2 : py - h;
+      // Sous l'interface (carte en haut, commandes en bas) : on la masque.
+      if (top < insets.top + 2 || top + h > size.height - insets.bottom - 2) {
+        el.style.opacity = "0";
+        return;
+      }
+      // Près d'un bord : l'étiquette reste entière dans le canvas.
+      left = Math.min(Math.max(left, margin), Math.max(margin, size.width - w - margin));
+      placed.push({ el, left, top, w, h, k, depth: dist });
+    });
+    // Deux étiquettes qui se chevauchent : la plus lointaine monte au-dessus de l'autre.
+    placed.sort((a, b) => a.depth - b.depth);
+    placed.forEach((a, i) => {
+      for (let j = 0; j < i; j++) {
+        const b = placed[j];
+        const overlap = a.left < b.left + b.w && b.left < a.left + a.w && a.top < b.top + b.h && b.top < a.top + a.h;
+        if (overlap) a.top = b.top - a.h - 3;
+      }
+      const visible = a.top >= insets.top + 2;
+      a.el.style.transform = `translate(${a.left}px, ${a.top}px) scale(${a.k})`;
+      a.el.style.opacity = visible ? "1" : "0";
     });
   });
 
   return (
     <group ref={group}>
       <mesh geometry={terrain} castShadow={shadows} receiveShadow={shadows}>
-        <meshStandardMaterial vertexColors flatShading roughness={0.9} metalness={0} />
+        {/* Ombrage lissé : à cette densité de grille, des facettes plates
+            donnaient un damier de petits carrés (« pixels ») sur les pentes. */}
+        <meshStandardMaterial vertexColors roughness={0.9} metalness={0} />
       </mesh>
       <mesh geometry={underside}>
         <meshStandardMaterial vertexColors flatShading roughness={0.95} />
@@ -580,26 +768,25 @@ function World({
 
 /* ─────────────────────────── Géométries ─────────────────────────── */
 
+/**
+ * Relief de l'île. La grille carrée est déformée en disque (correspondance
+ * « elliptique » carré → disque) : le pourtour du carré tombe exactement sur
+ * le cercle, sans les sommets écrasés au bord qui donnaient des dents de scie,
+ * et toute la grille sert à l'île (aucun sommet perdu hors du disque).
+ */
 function buildTerrain(theme: AscensionTheme, noise: Noise, segments: number) {
-  const size = ISLAND_RADIUS * 2.2;
-  const g = new THREE.PlaneGeometry(size, size, segments, segments);
+  const g = new THREE.PlaneGeometry(2, 2, segments, segments);
   g.rotateX(-Math.PI / 2);
   const pos = g.attributes.position as THREE.BufferAttribute;
 
   for (let i = 0; i < pos.count; i++) {
-    let x = pos.getX(i);
-    let z = pos.getZ(i);
-    const r = Math.hypot(x, z);
-    let y: number;
-    if (r > ISLAND_RADIUS) {
-      // Bord de l'île : on ramène le carré sur un disque, avec une petite lèvre.
-      x *= ISLAND_RADIUS / r;
-      z *= ISLAND_RADIUS / r;
-      y = -0.14;
-    } else {
-      y = heightAt(theme, noise, x, z);
-    }
-    pos.setXYZ(i, x, y, z);
+    const u = pos.getX(i);
+    const v = pos.getZ(i);
+    const x = ISLAND_RADIUS * u * Math.sqrt(1 - (v * v) / 2);
+    const z = ISLAND_RADIUS * v * Math.sqrt(1 - (u * u) / 2);
+    // Pourtour : petite lèvre sous le niveau du sol, qui rejoint le dessous rocheux.
+    const rim = Math.abs(Math.abs(u) - 1) < 1e-6 || Math.abs(Math.abs(v) - 1) < 1e-6;
+    pos.setXYZ(i, x, rim ? -0.14 : heightAt(theme, noise, x, z), z);
   }
   g.computeVertexNormals();
 
@@ -619,7 +806,7 @@ function buildTerrain(theme: AscensionTheme, noise: Noise, segments: number) {
 /** Dessous rocheux de l'île flottante (cône renversé, déchiqueté). */
 function buildUnderside(noise: Noise) {
   const height = 3.4;
-  const g = new THREE.ConeGeometry(ISLAND_RADIUS, height, 48, 7, true);
+  const g = new THREE.ConeGeometry(ISLAND_RADIUS, height, 96, 7, true);
   g.rotateX(Math.PI);
   g.translate(0, -0.14 - height / 2, 0);
   const pos = g.attributes.position as THREE.BufferAttribute;
@@ -633,7 +820,11 @@ function buildUnderside(noise: Noise) {
     const z = pos.getZ(i);
     const depth = (-0.14 - y) / height; // 0 en haut, 1 à la pointe
     if (depth > 0.02) {
-      const k = 1 + 0.28 * noise.noise(x * 1.3 + 9, z * 1.3 + y * 0.8) * (1 - depth * 0.6);
+      // Déchiqueté, mais jamais plus large que l'île : sinon la roche dépasse
+      // du pourtour et dessine des dents vues d'en haut.
+      let k = 1 + 0.28 * noise.noise(x * 1.3 + 9, z * 1.3 + y * 0.8) * (1 - depth * 0.6) * Math.min(1, depth / 0.3);
+      const r = Math.hypot(x, z) * k;
+      if (r > ISLAND_RADIUS * 0.97) k *= (ISLAND_RADIUS * 0.97) / r;
       pos.setXYZ(i, x * k, y + 0.25 * noise.noise(x * 2, z * 2) * depth, z * k);
     }
     c.copy(top).lerp(bottom, Math.min(1, depth * 1.2));
@@ -718,17 +909,28 @@ function AscensionPath({
 
 function Climber({ points, color, reduceMotion, at }: { points: Vec3[]; color: string; reduceMotion: boolean; at?: number }) {
   const ref = useRef<THREE.Group>(null);
+  const light = useRef<THREE.PointLight>(null);
+  const world = useMemo(() => new THREE.Vector3(), []);
   const rest = at ?? 0.12;
-  useFrame(({ clock }) => {
+  useFrame(({ clock, camera }) => {
     if (!ref.current) return;
     if (at !== undefined) {
       // Progression réelle : il reste à sa place et respire légèrement.
       const [x, y, z] = pointAt(points, at);
       ref.current.position.set(x, y + (reduceMotion ? 0 : Math.sin(clock.elapsedTime * 2) * 0.04), z);
-      return;
+    } else {
+      const t = reduceMotion ? rest : (clock.elapsedTime * 0.045) % 1;
+      ref.current.position.set(...pointAt(points, t));
     }
-    const t = reduceMotion ? rest : (clock.elapsedTime * 0.045) % 1;
-    ref.current.position.set(...pointAt(points, t));
+    // De près (vue Macro), la boule et son halo rétrécissent et la lumière
+    // baisse : sinon un gros soleil blanc brûle le premier plan.
+    ref.current.getWorldPosition(world);
+    const near = Math.min(1, Math.max(0.35, camera.position.distanceTo(world) / 10));
+    ref.current.scale.setScalar(near);
+    if (light.current) {
+      light.current.intensity = 3 * near * near;
+      light.current.distance = 2.5 * Math.max(0.6, near);
+    }
   });
   return (
     <group ref={ref} position={pointAt(points, rest)}>
@@ -740,7 +942,7 @@ function Climber({ points, color, reduceMotion, at }: { points: Vec3[]; color: s
         <sphereGeometry args={[0.2, 16, 16]} />
         <meshBasicMaterial color={color} transparent opacity={0.35} blending={THREE.AdditiveBlending} depthWrite={false} />
       </mesh>
-      <pointLight color={color} intensity={3} distance={2.5} decay={2} />
+      <pointLight ref={light} color={color} intensity={3} distance={2.5} decay={2} />
     </group>
   );
 }
@@ -996,11 +1198,16 @@ function LavaFlows({ noise, path, glow }: { noise: Noise; path: Vec3[]; glow: bo
   );
 }
 
+const SMOKE_HOT = new THREE.Color("#ffb48a");
+const SMOKE_ASH = new THREE.Color("#d2c8c1");
+const SMOKE_SKY = new THREE.Color("#8a7870");
+
 /** Panache de fumée au-dessus du cratère : quelques bouffées qui montent et s'étalent. */
 function Smoke({ noise, count, reduceMotion }: { noise: Noise; count: number; reduceMotion: boolean }) {
   const ref = useRef<THREE.InstancedMesh>(null);
   const floor = heightAt("volcano", noise, 0, 0);
   const tmp = useMemo(() => new THREE.Object3D(), []);
+  const color = useMemo(() => new THREE.Color(), []);
   const place = useCallback(
     (time: number) => {
       const mesh = ref.current;
@@ -1013,10 +1220,17 @@ function Smoke({ noise, count, reduceMotion }: { noise: Noise; count: number; re
         tmp.rotation.set(i, i * 0.7 + time * 0.1, 0);
         tmp.updateMatrix();
         mesh.setMatrixAt(i, tmp.matrix);
+        // Teinte : éclairée par la lave à la naissance, gris cendre clair en
+        // montant, puis fondue dans le ciel en se dissipant.
+        if (life < 0.25) color.copy(SMOKE_HOT).lerp(SMOKE_ASH, life / 0.25);
+        else if (life < 0.65) color.copy(SMOKE_ASH);
+        else color.copy(SMOKE_ASH).lerp(SMOKE_SKY, (life - 0.65) / 0.35);
+        mesh.setColorAt(i, color);
       }
       mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     },
-    [count, floor, tmp],
+    [count, floor, tmp, color],
   );
   useEffect(() => place(4), [place]);
   useFrame(({ clock }) => {
@@ -1025,8 +1239,9 @@ function Smoke({ noise, count, reduceMotion }: { noise: Noise; count: number; re
   if (count <= 0) return null;
   return (
     <instancedMesh key={count} ref={ref} args={[undefined, undefined, count]} frustumCulled={false}>
-      <icosahedronGeometry args={[0.5, 1]} />
-      <meshStandardMaterial color="#5b524e" roughness={1} transparent opacity={0.32} depthWrite={false} flatShading />
+      <icosahedronGeometry args={[0.5, 2]} />
+      {/* Fumée claire, légèrement teintée par la lueur du cratère, même côté ombre */}
+      <meshStandardMaterial color="#ffffff" emissive="#8a5e4c" emissiveIntensity={0.6} roughness={1} transparent opacity={0.36} depthWrite={false} />
     </instancedMesh>
   );
 }
@@ -1250,17 +1465,46 @@ function LaunchSite({ noise, reduceMotion, radial, shadows }: { noise: Noise; re
         </mesh>
       </group>
 
-      {/* Planète lointaine */}
-      <group position={[-10, 7.5, -15]}>
-        <mesh>
-          <sphereGeometry args={[1.6, 32, 32]} />
-          <meshStandardMaterial color="#4b5fae" roughness={0.9} emissive="#1a2250" emissiveIntensity={0.5} />
-        </mesh>
-        <mesh rotation={[1.2, 0.2, 0]}>
-          <ringGeometry args={[2.1, 2.9, 64]} />
-          <meshBasicMaterial color="#9fb6ff" transparent opacity={0.35} side={THREE.DoubleSide} depthWrite={false} />
-        </mesh>
-      </group>
+      {/* Planète lointaine : hors brouillard (sinon un disque noir) */}
+      <Planet />
+    </group>
+  );
+}
+
+/**
+ * Planète lointaine, hors brouillard : à cette distance le brouillard la
+ * noyait dans la couleur du fond (un disque noir). Bandes de couleur peintes
+ * dans les sommets, anneau incliné qui passe devant et derrière elle.
+ */
+function Planet() {
+  const sphere = useMemo(() => {
+    const g = new THREE.SphereGeometry(1.6, 48, 32);
+    const pos = g.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+    const a = new THREE.Color("#6f86e0");
+    const b = new THREE.Color("#3e4f9c");
+    const c = new THREE.Color("#a9b8f2");
+    const out = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i) / 1.6;
+      const band = 0.5 + 0.5 * Math.sin(y * 9 + Math.sin(y * 3) * 1.5);
+      out.copy(a).lerp(b, band);
+      out.lerp(c, Math.max(0, Math.abs(y) - 0.75) * 2);
+      colors.set([out.r, out.g, out.b], i * 3);
+    }
+    g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    return g;
+  }, []);
+  useEffect(() => () => sphere.dispose(), [sphere]);
+  return (
+    <group position={[-15, 7, -6]} rotation={[0.25, 0, -0.35]}>
+      <mesh geometry={sphere}>
+        <meshStandardMaterial vertexColors roughness={0.85} emissive="#1d2a6a" emissiveIntensity={0.45} fog={false} />
+      </mesh>
+      <mesh rotation={[Math.PI / 2 - 0.25, 0, 0]}>
+        <ringGeometry args={[2.1, 2.85, 96]} />
+        <meshBasicMaterial color="#b4c4ff" transparent opacity={0.4} side={THREE.DoubleSide} depthWrite={false} fog={false} toneMapped={false} />
+      </mesh>
     </group>
   );
 }
