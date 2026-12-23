@@ -12,7 +12,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { MiniMap, type MiniMapHandle } from "@/components/ascension/MiniMap";
 import { MergeWindow } from "@/components/projects/MergeWindow";
@@ -61,6 +61,13 @@ export function ProjectMountain() {
   const [campsOpen, setCampsOpen] = useState<boolean | null>(null);
   const showCamps = campsOpen ?? wide;
   const map = useRef<MiniMapHandle>(null);
+  // Mise en page téléphone : hauteur de la scène (jusqu'au bas de l'écran) et
+  // bandes couvertes par la carte en haut et les commandes en bas.
+  const root = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLElement>(null);
+  const dock = useRef<HTMLDivElement>(null);
+  const [sceneTop, setSceneTop] = useState<number | null>(null);
+  const [insets, setInsets] = useState({ top: 0, bottom: 0 });
   // Fenêtre après fusion : fusions pas encore vues, et celles déjà marquées ou fermées.
   const [merges, setMerges] = useState<{ projectId: string; events: MergeEvent[] } | null>(null);
   const marked = useRef(new Set<string>());
@@ -182,6 +189,34 @@ export function ProjectMountain() {
   const onUserControl = useCallback(() => setFocus(null), []);
   const onLowPerformance = useCallback(() => setSlow3d(projectId), [projectId]);
 
+  // Hauteur de la scène : de son bord haut (sous les en-têtes, plus hauts sur
+  // téléphone où la navigation passe à la ligne) jusqu'au bas de l'écran.
+  const loaded = project?.id === projectId && !!project.data;
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const measure = () => setSceneTop(Math.round(el.getBoundingClientRect().top + window.scrollY));
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [loaded]);
+
+  // Zone libre de la scène sur téléphone : la caméra cadre l'île entre la carte et les commandes.
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el || wide) return;
+    const measure = () => {
+      const box = el.getBoundingClientRect();
+      const top = card.current ? Math.max(0, card.current.getBoundingClientRect().bottom - box.top) : 0;
+      const bottom = dock.current ? Math.max(0, box.bottom - dock.current.getBoundingClientRect().top) : 0;
+      setInsets((cur) => (Math.abs(cur.top - top) < 2 && Math.abs(cur.bottom - bottom) < 2 ? cur : { top: Math.round(top), bottom: Math.round(bottom) }));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    [el, card.current, dock.current].forEach((n) => n && ro.observe(n));
+    return () => ro.disconnect();
+  }, [loaded, wide]);
+
   // ── États de chargement ──
   const current = project?.id === projectId ? project : null;
   if (!current) return <SceneLoading full />;
@@ -207,8 +242,50 @@ export function ProjectMountain() {
   const remaining = Math.max(0, tasksTotal - tasksDone);
   const flat = webgl === false || slow3d === projectId;
 
+  const toggleReduce = () => {
+    setUserReduce(!reduceMotion);
+    persist({ reduce: !reduceMotion });
+  };
+  const cameraModes = (
+    <div role="radiogroup" aria-label="Mode de caméra" className="hud flex p-1 max-sm:flex-1">
+      {MODES.map((m, i) => {
+        const on = mode === m.key && !focus;
+        return (
+          <button
+            key={m.key}
+            type="button"
+            role="radio"
+            aria-checked={mode === m.key}
+            title={`${m.hint} (touche ${i + 1})`}
+            onClick={() => chooseMode(m.key)}
+            className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition max-sm:flex-1 sm:px-3 sm:text-sm ${
+              on ? "bg-white text-black" : mode === m.key ? "bg-white/25 text-white" : "text-white/70 hover:bg-white/10 hover:text-white"
+            }`}
+          >
+            <kbd className={`hidden rounded px-1 font-mono text-[10px] sm:inline ${on ? "bg-black/10" : "bg-white/10"}`}>{i + 1}</kbd>
+            {m.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+  const retry3d = slow3d === projectId && webgl && (
+    <button
+      type="button"
+      onClick={() => setSlow3d(null)}
+      title="Cet appareil affichait la 3D trop lentement : la vue 2D l'a remplacée."
+      className="hud pointer-events-auto px-3 py-1.5 text-xs text-white/75 transition hover:text-white max-sm:self-start"
+    >
+      Vue 2D (appareil lent) · Réessayer la 3D
+    </button>
+  );
+
   return (
-    <div className="relative isolate flex min-h-[calc(100dvh-7.5rem)] flex-1 overflow-hidden" style={{ background: info.background }}>
+    <div
+      ref={root}
+      className="relative isolate flex min-h-[calc(100dvh-7.5rem)] flex-1 overflow-hidden"
+      style={{ background: info.background, ...(sceneTop !== null ? { minHeight: `max(22rem, calc(100dvh - ${sceneTop}px))` } : {}) }}
+    >
       {/* ── Scène ── */}
       <div className="absolute inset-0">
         {flat ? (
@@ -230,6 +307,7 @@ export function ProjectMountain() {
             onFrame={onFrame}
             onUserControl={onUserControl}
             onLowPerformance={onLowPerformance}
+            insets={wide ? undefined : insets}
           />
         ) : null}
       </div>
@@ -241,7 +319,7 @@ export function ProjectMountain() {
       <div className="pointer-events-none relative z-10 flex w-full flex-col justify-between gap-4 p-3 sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           {/* Carte d'identité de la montagne */}
-          <section className="hud pointer-events-auto w-full max-w-sm p-4 sm:p-5" aria-labelledby="mountain-title">
+          <section ref={card} className="hud pointer-events-auto w-full max-w-sm p-3 sm:p-5" aria-labelledby="mountain-title">
             <div className="flex items-center gap-2 text-[11px] text-white/70">
               <ThemeIcon theme={theme} color={info.accent} size={15} />
               {info.label}
@@ -249,12 +327,19 @@ export function ProjectMountain() {
               {ROLE_LABEL[role]}
               {p.status === "ARCHIVED" && <span className="ml-auto rounded-full bg-white/10 px-2 py-0.5">Archivée</span>}
             </div>
-            <h1 id="mountain-title" className="mt-1.5 text-xl font-bold leading-tight text-white sm:text-2xl">
-              {p.name}
-            </h1>
+            <div className="flex items-baseline justify-between gap-3">
+              <h1 id="mountain-title" className="mt-1 min-w-0 truncate text-lg font-bold leading-tight text-white sm:mt-1.5 sm:whitespace-normal sm:text-2xl">
+                {p.name}
+              </h1>
+              {/* Téléphone : le pourcentage tient sur la ligne du titre */}
+              <p className="shrink-0 text-2xl font-bold tabular-nums text-white sm:hidden">
+                {progress}
+                <span className="text-sm text-white/50"> %</span>
+              </p>
+            </div>
             {p.description && <p className="mt-1 line-clamp-2 text-sm text-white/60 max-sm:hidden">{p.description}</p>}
 
-            <div className="mt-3 flex items-end justify-between sm:mt-4">
+            <div className="mt-4 flex items-end justify-between max-sm:hidden">
               <p className="text-3xl font-bold tabular-nums text-white sm:text-4xl">
                 {progress}
                 <span className="text-lg text-white/50"> %</span>
@@ -274,12 +359,21 @@ export function ProjectMountain() {
                 <span key={th} className="absolute top-1/2 h-2.5 w-0.5 -translate-y-1/2 rounded bg-black/60" style={{ left: `${th}%` }} />
               ))}
             </div>
-            {next && (
-              <p className="mt-3 text-sm text-white/75">
-                Prochain camp : <button type="button" onClick={() => flyTo(camps.indexOf(next))} className="font-medium text-white underline decoration-white/30 underline-offset-4 hover:decoration-white">{next.name}</button>
-                <span className="text-white/45"> · {next.threshold} %</span>
+            <div className="mt-2 flex items-baseline justify-between gap-3 sm:mt-3">
+              {next ? (
+                <p className="min-w-0 truncate text-xs text-white/75 sm:text-sm">
+                  Prochain camp : <button type="button" onClick={() => flyTo(camps.indexOf(next))} className="font-medium text-white underline decoration-white/30 underline-offset-4 hover:decoration-white">{next.name}</button>
+                  <span className="text-white/45"> · {next.threshold} %</span>
+                </p>
+              ) : (
+                <span />
+              )}
+              {/* Téléphone : tâches et compte à rebours en abrégé */}
+              <p className="shrink-0 text-[11px] text-white/60 tabular-nums sm:hidden">
+                {p.tasksTotal ? `${p.tasksDone ?? 0}/${p.tasksTotal} tâches` : "Aucune tâche"}
+                {shortCountdown(progress, days) && <span className="text-white/40"> · {shortCountdown(progress, days)}</span>}
               </p>
-            )}
+            </div>
             <div className="mt-4 flex gap-2 max-sm:hidden">
               <Link href={`/projects/${p.id}/tasks`} className="rounded-lg bg-white/10 px-3 py-2 text-sm text-white transition hover:bg-white/20">
                 Tâches
@@ -291,52 +385,36 @@ export function ProjectMountain() {
           </section>
 
           {/* Modes de caméra */}
-          <div className="pointer-events-auto flex flex-col items-end gap-2">
-            <div role="radiogroup" aria-label="Mode de caméra" className="hud flex p-1">
-              {MODES.map((m, i) => {
-                const on = mode === m.key && !focus;
-                return (
-                  <button
-                    key={m.key}
-                    type="button"
-                    role="radio"
-                    aria-checked={mode === m.key}
-                    title={`${m.hint} (touche ${i + 1})`}
-                    onClick={() => chooseMode(m.key)}
-                    className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition sm:px-3 sm:text-sm ${
-                      on ? "bg-white text-black" : mode === m.key ? "bg-white/25 text-white" : "text-white/70 hover:bg-white/10 hover:text-white"
-                    }`}
-                  >
-                    <kbd className={`hidden rounded px-1 font-mono text-[10px] sm:inline ${on ? "bg-black/10" : "bg-white/10"}`}>{i + 1}</kbd>
-                    {m.label}
-                  </button>
-                );
-              })}
-            </div>
-            <button
-              type="button"
-              aria-pressed={reduceMotion}
-              onClick={() => {
-                setUserReduce(!reduceMotion);
-                persist({ reduce: !reduceMotion });
-              }}
-              className="hud px-3 py-1.5 text-xs text-white/75 transition hover:text-white"
-            >
-              {reduceMotion ? "Mouvement réduit : activé" : "Réduire le mouvement"}
-            </button>
-            {slow3d === projectId && webgl && (
-              <button
-                type="button"
-                onClick={() => setSlow3d(null)}
-                title="Cet appareil affichait la 3D trop lentement : la vue 2D l'a remplacée."
-                className="hud px-3 py-1.5 text-xs text-white/75 transition hover:text-white"
-              >
-                Vue 2D (appareil lent) · Réessayer la 3D
+          {/* Grand écran : en haut à droite. Téléphone : en bas (sous la scène), voir plus loin. */}
+          {wide && (
+            <div className="pointer-events-auto flex flex-col items-end gap-2">
+              {cameraModes}
+              <button type="button" aria-pressed={reduceMotion} onClick={toggleReduce} className="hud px-3 py-1.5 text-xs text-white/75 transition hover:text-white">
+                {reduceMotion ? "Mouvement réduit : activé" : "Réduire le mouvement"}
               </button>
-            )}
-          </div>
+              {retry3d}
+            </div>
+          )}
         </div>
 
+        <div ref={dock} className="flex flex-col gap-2 sm:gap-3">
+          {/* Téléphone : caméras et mouvement au pouce, au-dessus de l'itinéraire */}
+          {!wide && (
+            <div className="pointer-events-auto flex items-center gap-2">
+              {cameraModes}
+              <button
+                type="button"
+                aria-pressed={reduceMotion}
+                aria-label={reduceMotion ? "Mouvement réduit : activé" : "Réduire le mouvement"}
+                title={reduceMotion ? "Mouvement réduit : activé" : "Réduire le mouvement"}
+                onClick={toggleReduce}
+                className={`hud flex h-10 w-10 shrink-0 items-center justify-center transition ${reduceMotion ? "text-white" : "text-white/70 hover:text-white"}`}
+              >
+                <MotionIcon reduced={reduceMotion} />
+              </button>
+            </div>
+          )}
+          {!wide && retry3d}
         <div className="flex flex-wrap items-end justify-between gap-3">
           {/* Itinéraire : les camps de base */}
           <section className="hud pointer-events-auto w-full max-w-sm p-3 sm:p-4" aria-labelledby="route-title">
@@ -402,8 +480,13 @@ export function ProjectMountain() {
           )}
         </div>
 
-        <p className="pointer-events-none hidden text-center text-[11px] text-white/40 md:block">
-          Glisse pour tourner · molette pour zoomer · touches 1 à 4 pour changer de caméra · clique un camp pour t&apos;y envoler
+        </div>
+
+        {/* Aide : sur un fond pour rester lisible au-dessus des anneaux de la scène */}
+        <p className="pointer-events-none hidden text-center md:block">
+          <span className="inline-block rounded-full bg-black/45 px-3 py-1 text-[11px] text-white/55 backdrop-blur-sm">
+            Glisse pour tourner · molette pour zoomer · touches 1 à 4 pour changer de caméra · clique un camp pour t&apos;y envoler
+          </span>
         </p>
       </div>
 
@@ -483,6 +566,30 @@ function daysUntil(p: Project, today: string | null): number | null {
   if (!p.targetDate || !today) return null;
   const start = new Date(`${today}T00:00:00`).getTime();
   return Math.ceil((p.targetDate.toMillis() - start) / 86_400_000) - 1;
+}
+
+/** Compte à rebours abrégé (téléphone) : « J-98 », « Aujourd'hui », « 3 j de retard ». */
+function shortCountdown(progress: number, days: number | null): string | null {
+  if (progress >= 100) return "Sommet 🏁";
+  if (days === null) return null;
+  if (days < 0) return `${-days} j de retard`;
+  if (days === 0) return "Aujourd'hui";
+  return `J-${days}`;
+}
+
+/** Icône du bouton de mouvement : vagues (animé) ou pause (mouvement réduit). */
+function MotionIcon({ reduced }: { reduced: boolean }) {
+  return reduced ? (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
+      <rect x="4" y="3" width="2.6" height="10" rx="1" />
+      <rect x="9.4" y="3" width="2.6" height="10" rx="1" />
+    </svg>
+  ) : (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
+      <path d="M2 7c2-2.5 4-2.5 6 0s4 2.5 6 0" />
+      <path d="M2 11.5c2-2.5 4-2.5 6 0s4 2.5 6 0" opacity="0.6" />
+    </svg>
+  );
 }
 
 function countdown(days: number) {
